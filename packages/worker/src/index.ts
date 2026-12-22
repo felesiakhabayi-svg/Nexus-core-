@@ -67,8 +67,17 @@ export interface WorkerOptions {
   onError?: (error: unknown) => void;
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const finish = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    signal?.addEventListener("abort", finish, { once: true });
+  });
 }
 
 function validateOptions(options: WorkerOptions): {
@@ -124,7 +133,7 @@ async function executeClaim(
   let heartbeatStopped = false;
   const heartbeatLoop = (async () => {
     while (!heartbeatStopped && !controller.signal.aborted) {
-      await delay(settings.heartbeatIntervalMs);
+      await delay(settings.heartbeatIntervalMs, controller.signal);
       if (heartbeatStopped || controller.signal.aborted) return;
       try {
         await options.repository.heartbeatTask({
@@ -214,25 +223,22 @@ export async function runWorker(options: WorkerOptions): Promise<void> {
 
       const taskController = new AbortController();
       runningControllers.add(taskController);
-      const taskSignal = taskController.signal;
-      const promise = executeClaim(options, claim, settings, options.signal)
+      const promise = executeClaim(options, claim, settings, taskController.signal)
         .catch((error) => options.onError?.(error))
         .finally(() => {
           runningControllers.delete(taskController);
           active.delete(promise);
         });
-      // The controller is retained for shutdown even though execution uses an
-      // internal controller; this signal bridge is deliberately explicit.
-      if (options.signal.aborted) taskController.abort();
+      // Keep this controller so shutdown can cancel active executors after
+      // the configured grace period.
       active.add(promise);
-      void taskSignal;
     }
 
     if (options.signal.aborted) break;
     if (active.size >= settings.maxConcurrency) {
       await Promise.race(active);
     } else {
-      await delay(settings.pollIntervalMs);
+      await delay(settings.pollIntervalMs, options.signal);
     }
   }
 
