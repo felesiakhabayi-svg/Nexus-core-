@@ -156,5 +156,24 @@ describe("NEXUS worker runtime", () => {
       retryable: false,
       error: "No trusted executor is registered for task type 'test.work'."
     });
+  }); 
+  it("honors a zero-retry worker policy even for retryable errors", async () => {
+    const shutdown = new AbortController();
+    const captured = { completed: [] as unknown[], failed: [] as unknown[], heartbeats: [] as number[] };
+    const registry = new TaskExecutorRegistry().register("test.work", async () => {
+      throw new RetryableTaskError("Transient error, but retries are disabled");
+    });
+
+    await runWorker({
+      ...options(shutdown, registry, captured),
+      retryPolicy: { maxRetries: 0 }
+    });
+
+    expect(captured.failed).toHaveLength(1);
+    expect(captured.failed[0]).toMatchObject({
+      retryable: false,
+      retryDelaySeconds: 0
+    });
   });
+
 });
