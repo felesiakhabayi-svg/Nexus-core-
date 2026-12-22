@@ -181,27 +181,28 @@ export class NexusOrchestrator {
     const abortFromMission = () => taskController.abort();
     missionController.signal.addEventListener("abort", abortFromMission, { once: true });
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let rejectOnAbort: (() => void) | undefined;
     try {
+      if (task.timeoutMs !== undefined && (!Number.isFinite(task.timeoutMs) || task.timeoutMs <= 0)) {
+        throw new Error("timeoutMs must be a positive number.");
+      }
       const execution = task.run({ signal: taskController.signal, attempt });
       const aborted = new Promise<never>((_, reject) => {
-        const rejectOnAbort = () => reject(new TaskCancelledError());
+        rejectOnAbort = () => reject(new TaskCancelledError());
         if (taskController.signal.aborted) rejectOnAbort();
         else taskController.signal.addEventListener("abort", rejectOnAbort, { once: true });
       });
       if (task.timeoutMs === undefined) return await Promise.race([execution, aborted]);
-      if (!Number.isFinite(task.timeoutMs) || task.timeoutMs <= 0) {
-        taskController.abort();
-        throw new Error("timeoutMs must be a positive number.");
-      }
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
-          taskController.abort();
           reject(new TaskTimeoutError(task.timeoutMs!));
+          taskController.abort();
         }, task.timeoutMs);
       });
       return await Promise.race([execution, timeout, aborted]);
     } finally {
       if (timer !== undefined) clearTimeout(timer);
+      if (rejectOnAbort) taskController.signal.removeEventListener("abort", rejectOnAbort);
       missionController.signal.removeEventListener("abort", abortFromMission);
     }
   }
