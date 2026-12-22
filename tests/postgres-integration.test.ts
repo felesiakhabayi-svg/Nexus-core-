@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { Pool, type PoolClient, type QueryResult } from "pg";
+import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from "pg";
 import {
   PostgresMissionRepository,
   type SqlConnection,
@@ -10,7 +10,7 @@ import {
 class PgExecutor implements TransactionalSqlExecutor {
   constructor(private readonly pool: Pool) {}
 
-  async query<Row = Record<string, unknown>>(sql: string, params: readonly unknown[] = []): Promise<SqlResult<Row>> {
+  async query<Row extends QueryResultRow = QueryResultRow>(sql: string, params: readonly unknown[] = []): Promise<SqlResult<Row>> {
     const result = await this.pool.query(sql, [...params]) as QueryResult<Row>;
     return { rows: result.rows };
   }
@@ -20,7 +20,7 @@ class PgExecutor implements TransactionalSqlExecutor {
     try {
       await client.query("begin");
       const connection: SqlConnection = {
-        query: async <Row = Record<string, unknown>>(sql: string, params: readonly unknown[] = []) => {
+        query: async <Row extends QueryResultRow = QueryResultRow>(sql: string, params: readonly unknown[] = []) => {
           const result = await client.query(sql, [...params]) as QueryResult<Row>;
           return { rows: result.rows };
         }
