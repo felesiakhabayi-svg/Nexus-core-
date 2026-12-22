@@ -98,6 +98,21 @@ describe("NEXUS CORE foundation", () => {
     await first;
   });
 
+
+  it("turns a task timeout into a retryable failure", async () => {
+    const core = new NexusOrchestrator();
+    const state = await core.run({ id: "timeout", goal: "timeout test", tasks: [{
+      id: "stuck",
+      title: "Stuck task",
+      timeoutMs: 5,
+      retry: { maxRetries: 0 },
+      run: () => new Promise<string>(() => undefined)
+    }] });
+    expect(state.status).toBe("failed");
+    expect(state.tasks[0]?.attempts).toBe(1);
+    expect(state.tasks[0]?.error).toContain("timeout of 5ms");
+  });
+
   it("does not allow a cancelled mission to restart", async () => {
     const core = new NexusOrchestrator();
     const mission = { id: "cancelled", goal: "cancel before start", tasks: [
