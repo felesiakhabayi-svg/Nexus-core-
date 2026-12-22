@@ -303,4 +303,33 @@ const integration = describe.skipIf(!databaseUrl)("PostgreSQL adapter against re
     );
   });
 
+  it("marks explicitly non-retryable failures terminal before the attempt limit", async () => {
+    const aggregate = await repository.createMission({
+      userId,
+      goal: "Verify permanent worker errors do not retry",
+      tasks: [{
+        key: "permanent",
+        title: "Permanent failure",
+        taskType: "test.permanent",
+        payload: {},
+        dependsOn: [],
+        requiresApproval: false,
+        maxAttempts: 3
+      }]
+    });
+    const claim = await repository.claimNextTask({ workerId: "worker-permanent", leaseDurationSeconds: 60 });
+    const failed = await repository.failClaimedTask({
+      taskId: claim!.task.id,
+      workerId: claim!.workerId,
+      leaseGeneration: claim!.leaseGeneration,
+      error: "Invalid task configuration",
+      retryable: false
+    });
+    expect(failed.status).toBe("failed");
+    expect(failed.attempts).toBe(1);
+    const finalState = await repository.getMission(aggregate.mission.id, userId);
+    expect(finalState?.events.map((event) => event.eventType)).toContain("task.failed");
+    expect(finalState?.events.map((event) => event.eventType)).not.toContain("task.retry_scheduled");
+  });
+
 });
