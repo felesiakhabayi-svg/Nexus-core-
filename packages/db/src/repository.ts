@@ -1,5 +1,5 @@
 import type {
-  ApprovalRecord,
+  ApprovalRecord,\n  ClaimedTask,\n  TaskLeaseHeartbeat,
   CreateMissionInput,
   MissionAggregate,
   MissionEvent,
@@ -40,6 +40,33 @@ export interface MissionRepository {
     output?: JsonValue;
     error?: string | null;
     availableAt?: string;
+  }): Promise<PersistedTask>;
+  /** Atomically claim one dependency-ready task, reclaiming expired leases safely. */
+  claimNextTask(input: {
+    workerId: string;
+    leaseDurationSeconds: number;
+  }): Promise<ClaimedTask | null>;
+  /** Extend a live lease. Expired or superseded workers cannot renew it. */
+  heartbeatTask(input: {
+    taskId: string;
+    workerId: string;
+    leaseGeneration: number;
+    leaseDurationSeconds: number;
+  }): Promise<TaskLeaseHeartbeat>;
+  /** Complete only while this worker still owns the unexpired fencing token. */
+  completeClaimedTask(input: {
+    taskId: string;
+    workerId: string;
+    leaseGeneration: number;
+    output: JsonValue;
+  }): Promise<PersistedTask>;
+  /** Fail a claimed task; schedule retry or mark terminal when attempts are exhausted. */
+  failClaimedTask(input: {
+    taskId: string;
+    workerId: string;
+    leaseGeneration: number;
+    error: string;
+    retryDelaySeconds?: number;
   }): Promise<PersistedTask>;
   createApproval(input: {
     missionId: string;

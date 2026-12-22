@@ -95,6 +95,24 @@ export interface ApprovalRecord {
   createdAt: string;
 }
 
+export interface ClaimedTask {
+  task: PersistedTask;
+  workerId: string;
+  leaseExpiresAt: string;
+  heartbeatAt: string;
+  leaseGeneration: number;
+  /** Stable across retries; use as the idempotency key for external side effects. */
+  idempotencyKey: string;
+}
+
+export interface TaskLeaseHeartbeat {
+  taskId: string;
+  workerId: string;
+  leaseExpiresAt: string;
+  heartbeatAt: string;
+  leaseGeneration: number;
+}
+
 export interface MissionAggregate {
   mission: PersistedMission;
   tasks: PersistedTask[];

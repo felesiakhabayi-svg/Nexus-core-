@@ -1,11 +1,11 @@
 import type { MissionRepository } from "./repository.js";
-import { validateMissionInput, type ApprovalRecord, type CreateMissionInput, type JsonValue, type MissionAggregate, type MissionEvent, type PersistedMission, type PersistedTask } from "./types.js";
+import { assertJsonValue, validateMissionInput, type ApprovalRecord, type ClaimedTask, type CreateMissionInput, type JsonValue, type MissionAggregate, type MissionEvent, type PersistedMission, type PersistedTask, type TaskLeaseHeartbeat } from "./types.js";
 
 export interface SqlResult<Row>{rows:Row[]}
 export interface SqlConnection{query<Row=Record<string,unknown>>(sql:string,params?:readonly unknown[]):Promise<SqlResult<Row>>}
 export interface TransactionalSqlExecutor extends SqlConnection{transaction<T>(work:(connection:SqlConnection)=>Promise<T>):Promise<T>}
 type M={id:string;user_id:string;goal:string;status:PersistedMission["status"];version:number|string;metadata:Record<string,JsonValue>;created_at:Date|string;updated_at:Date|string};
-type T={id:string;mission_id:string;task_key:string;title:string;task_type:string;payload:Record<string,JsonValue>;depends_on:string[];requires_approval:boolean;status:PersistedTask["status"];attempts:number;max_attempts:number;output:JsonValue|null;error:string|null;available_at:Date|string;created_at:Date|string;updated_at:Date|string};
+type T={id:string;mission_id:string;task_key:string;title:string;task_type:string;payload:Record<string,JsonValue>;depends_on:string[];requires_approval:boolean;status:PersistedTask["status"];attempts:number;max_attempts:number;output:JsonValue|null;error:string|null;available_at:Date|string;created_at:Date|string;updated_at:Date|string;lease_owner:string|null;lease_expires_at:Date|string|null;heartbeat_at:Date|string|null;lease_generation:number|string};
 type E={id:string;mission_id:string;task_id:string|null;event_type:string;payload:Record<string,JsonValue>;created_at:Date|string};
 type A={id:string;mission_id:string;task_id:string;user_id:string;requested_payload_hash:string;status:ApprovalRecord["status"];decision_reason:string|null;approved_by:string|null;expires_at:Date|string|null;decided_at:Date|string|null;created_at:Date|string};
 const iso=(v:Date|string)=>v instanceof Date?v.toISOString():new Date(v).toISOString();
@@ -13,8 +13,19 @@ const mapM=(r:M):PersistedMission=>({id:r.id,userId:r.user_id,goal:r.goal,status
 const mapT=(r:T):PersistedTask=>({id:r.id,missionId:r.mission_id,key:r.task_key,title:r.title,taskType:r.task_type,payload:r.payload,dependsOn:r.depends_on,requiresApproval:r.requires_approval,status:r.status,attempts:r.attempts,maxAttempts:r.max_attempts,...(r.output===null?{}:{output:r.output}),...(r.error===null?{}:{error:r.error}),availableAt:iso(r.available_at),createdAt:iso(r.created_at),updatedAt:iso(r.updated_at)});
 const mapE=(r:E):MissionEvent=>({id:r.id,missionId:r.mission_id,...(r.task_id===null?{}:{taskId:r.task_id}),eventType:r.event_type,payload:r.payload,createdAt:iso(r.created_at)});
 const mapA=(r:A):ApprovalRecord=>({id:r.id,missionId:r.mission_id,taskId:r.task_id,userId:r.user_id,requestedPayloadHash:r.requested_payload_hash,status:r.status,...(r.decision_reason===null?{}:{decisionReason:r.decision_reason}),...(r.approved_by===null?{}:{approvedBy:r.approved_by}),...(r.expires_at===null?{}:{expiresAt:iso(r.expires_at)}),...(r.decided_at===null?{}:{decidedAt:iso(r.decided_at)}),createdAt:iso(r.created_at)});
-const MC="id,user_id,goal,status,version,metadata,created_at,updated_at",TC="id,mission_id,task_key,title,task_type,payload,depends_on,requires_approval,status,attempts,max_attempts,output,error,available_at,created_at,updated_at",EC="id,mission_id,task_id,event_type,payload,created_at",AC="id,mission_id,task_id,user_id,requested_payload_hash,status,decision_reason,approved_by,expires_at,decided_at,created_at";
+const MC="id,user_id,goal,status,version,metadata,created_at,updated_at",TC="id,mission_id,task_key,title,task_type,payload,depends_on,requires_approval,status,attempts,max_attempts,output,error,available_at,created_at,updated_at,lease_owner,lease_expires_at,heartbeat_at,lease_generation",EC="id,mission_id,task_id,event_type,payload,created_at",AC="id,mission_id,task_id,user_id,requested_payload_hash,status,decision_reason,approved_by,expires_at,decided_at,created_at";
 function one<R>(rows:R[],error:string):R{if(!rows[0])throw new Error(error);return rows[0]}
+function validateLeaseInput(workerId:string,seconds:number):void{
+ if(!workerId.trim()||workerId.length>128)throw new TypeError("workerId must contain 1 to 128 characters");
+ if(!Number.isInteger(seconds)||seconds<5||seconds>3600)throw new TypeError("leaseDurationSeconds must be an integer from 5 to 3600");
+}
+function mapClaimed(r:T,workerId:string):ClaimedTask{
+ if(!r.lease_expires_at||!r.heartbeat_at)throw new Error("Claimed task is missing lease metadata");
+ return{task:mapT(r),workerId,leaseExpiresAt:iso(r.lease_expires_at),heartbeatAt:iso(r.heartbeat_at),leaseGeneration:Number(r.lease_generation),idempotencyKey:r.id};
+}
+export class TaskLeaseLostError extends Error{
+ constructor(){super("Task lease lost: worker no longer owns the current unexpired lease");this.name="TaskLeaseLostError"}
+}
 
 /** PostgreSQL implementation. Inject a trusted server-side parameterized SQL client. */
 export class PostgresMissionRepository implements MissionRepository{
@@ -54,6 +65,102 @@ export class PostgresMissionRepository implements MissionRepository{
   return this.db.transaction(async tx=>{
    const r=one((await tx.query<T>(`update nexus.tasks set status=$3,attempts=coalesce($4,attempts),output=case when $5 then $6::jsonb else output end,error=case when $7 then $8 else error end,available_at=coalesce($9::timestamptz,available_at),updated_at=now() where id=$1 and status=$2 returning ${TC}`,[i.taskId,i.expectedStatus,i.status,i.attempts,i.output!==undefined,i.output===undefined?null:JSON.stringify(i.output),i.error!==undefined,i.error??null,i.availableAt??null])).rows,"Task transition conflict: missing task or stale status");
    await tx.query(`insert into nexus.mission_events (mission_id,task_id,event_type,payload) values ($1,$2,'task.status_changed',$3)`,[r.mission_id,r.id,{status:i.status,attempts:r.attempts}]);
+   return mapT(r);
+  });
+ }
+
+ async claimNextTask(i:{workerId:string;leaseDurationSeconds:number}):Promise<ClaimedTask|null>{
+  validateLeaseInput(i.workerId,i.leaseDurationSeconds);
+  return this.db.transaction(async tx=>{
+   // An expired final attempt is terminal; record it before looking for new work.
+   await tx.query(`with expired as (
+    update nexus.tasks
+    set status='failed',error=coalesce(error,'Worker lease expired after retry budget was exhausted.'),
+        lease_owner=null,lease_expires_at=null,heartbeat_at=null,completed_at=now(),updated_at=now()
+    where status='running' and lease_expires_at<=now() and attempts>=max_attempts
+    returning id,mission_id,attempts
+   )
+   insert into nexus.mission_events (mission_id,task_id,event_type,payload)
+   select mission_id,id,'task.lease_expired_exhausted',
+          jsonb_build_object('attempts',attempts)
+   from expired`);
+   const r=(await tx.query<T>(`with candidate as (
+    select t.id
+    from nexus.tasks t
+    join nexus.missions m on m.id=t.mission_id
+    where m.status in ('pending','running')
+      and (
+        (t.status in ('pending','retry_wait') and t.available_at<=now())
+        or (t.status='running' and t.lease_expires_at<=now() and t.attempts<t.max_attempts)
+      )
+      and not exists (
+        select 1
+        from unnest(t.depends_on) as dep(task_key)
+        left join nexus.tasks dependency
+          on dependency.mission_id=t.mission_id and dependency.task_key=dep.task_key
+        where dependency.status is distinct from 'completed'
+      )
+    order by t.available_at,t.created_at,t.id
+    for update of t skip locked
+    limit 1
+   ), claimed as (
+    update nexus.tasks t
+    set status='running',attempts=t.attempts+1,lease_owner=$1,
+        lease_expires_at=now()+($2::integer*interval '1 second'),
+        heartbeat_at=now(),lease_generation=t.lease_generation+1,
+        started_at=coalesce(t.started_at,now()),completed_at=null,error=null,updated_at=now()
+    from candidate c
+    where t.id=c.id
+    returning t.*
+   )
+   select ${TC} from claimed`,[i.workerId,i.leaseDurationSeconds])).rows[0];
+   if(!r)return null;
+   await tx.query(`insert into nexus.mission_events (mission_id,task_id,event_type,payload)
+    values ($1,$2,'task.claimed',$3)`,[r.mission_id,r.id,{workerId:i.workerId,attempts:r.attempts,leaseGeneration:Number(r.lease_generation),leaseExpiresAt:iso(r.lease_expires_at!)}]);
+   const m=(await tx.query<{id:string;version:number|string}>(`update nexus.missions set status='running',version=version+1,updated_at=now()
+    where id=$1 and status='pending' returning id,version`,[r.mission_id])).rows[0];
+   if(m)await tx.query(`insert into nexus.mission_events (mission_id,event_type,payload) values ($1,'mission.status_changed',$2)`,[m.id,{status:'running',version:Number(m.version)}]);
+   return mapClaimed(r,i.workerId);
+  });
+ }
+ async heartbeatTask(i:{taskId:string;workerId:string;leaseGeneration:number;leaseDurationSeconds:number}):Promise<TaskLeaseHeartbeat>{
+  validateLeaseInput(i.workerId,i.leaseDurationSeconds);
+  if(!Number.isInteger(i.leaseGeneration)||i.leaseGeneration<1)throw new TypeError("leaseGeneration must be a positive integer");
+  const r=one((await this.db.query<{id:string;lease_owner:string;lease_expires_at:Date|string;heartbeat_at:Date|string;lease_generation:number|string}>(`update nexus.tasks
+   set lease_expires_at=now()+($4::integer*interval '1 second'),heartbeat_at=now(),updated_at=now()
+   where id=$1 and status='running' and lease_owner=$2 and lease_generation=$3 and lease_expires_at>now()
+   returning id,lease_owner,lease_expires_at,heartbeat_at,lease_generation`,[i.taskId,i.workerId,i.leaseGeneration,i.leaseDurationSeconds])).rows,"Task lease lost");
+  return{taskId:r.id,workerId:r.lease_owner,leaseExpiresAt:iso(r.lease_expires_at),heartbeatAt:iso(r.heartbeat_at),leaseGeneration:Number(r.lease_generation)};
+ }
+ async completeClaimedTask(i:{taskId:string;workerId:string;leaseGeneration:number;output:JsonValue}):Promise<PersistedTask>{
+  assertJsonValue(i.output,"output");
+  if(!i.workerId.trim()||!Number.isInteger(i.leaseGeneration)||i.leaseGeneration<1)throw new TypeError("A valid workerId and leaseGeneration are required");
+  return this.db.transaction(async tx=>{
+   const r= (await tx.query<T>(`update nexus.tasks set status='completed',output=$4::jsonb,error=null,
+    lease_owner=null,lease_expires_at=null,heartbeat_at=null,completed_at=now(),updated_at=now()
+    where id=$1 and status='running' and lease_owner=$2 and lease_generation=$3 and lease_expires_at>now()
+    returning ${TC}`,[i.taskId,i.workerId,i.leaseGeneration,JSON.stringify(i.output)])).rows[0];
+   if(!r)throw new TaskLeaseLostError();
+   await tx.query(`insert into nexus.mission_events (mission_id,task_id,event_type,payload) values ($1,$2,'task.completed',$3)`,[r.mission_id,r.id,{workerId:i.workerId,leaseGeneration:i.leaseGeneration,attempts:r.attempts}]);
+   return mapT(r);
+  });
+ }
+ async failClaimedTask(i:{taskId:string;workerId:string;leaseGeneration:number;error:string;retryDelaySeconds?:number}):Promise<PersistedTask>{
+  const delay=i.retryDelaySeconds??0;
+  if(!i.workerId.trim()||!Number.isInteger(i.leaseGeneration)||i.leaseGeneration<1)throw new TypeError("A valid workerId and leaseGeneration are required");
+  if(!i.error.trim())throw new TypeError("error is required");
+  if(!Number.isInteger(delay)||delay<0||delay>86400)throw new TypeError("retryDelaySeconds must be an integer from 0 to 86400");
+  return this.db.transaction(async tx=>{
+   const r=(await tx.query<T>(`update nexus.tasks set
+    status=case when attempts<max_attempts then 'retry_wait' else 'failed' end,
+    error=$4,available_at=case when attempts<max_attempts then now()+($5::integer*interval '1 second') else available_at end,
+    lease_owner=null,lease_expires_at=null,heartbeat_at=null,
+    completed_at=case when attempts<max_attempts then null else now() end,updated_at=now()
+    where id=$1 and status='running' and lease_owner=$2 and lease_generation=$3 and lease_expires_at>now()
+    returning ${TC}`,[i.taskId,i.workerId,i.leaseGeneration,i.error,delay])).rows[0];
+   if(!r)throw new TaskLeaseLostError();
+   const event=r.status==="retry_wait"?"task.retry_scheduled":"task.failed";
+   await tx.query(`insert into nexus.mission_events (mission_id,task_id,event_type,payload) values ($1,$2,$3,$4)`,[r.mission_id,r.id,event,{workerId:i.workerId,leaseGeneration:i.leaseGeneration,attempts:r.attempts,error:i.error,availableAt:iso(r.available_at)}]);
    return mapT(r);
   });
  }

@@ -7,13 +7,13 @@ This package defines the provider-neutral persistence contract for NEXUS CORE.
 - Serializable mission and task definitions.
 - JSON-safe payload validation.
 - A repository port for mission creation, reads, version-checked mission transitions, task transitions, event append, and approval decisions.
-- Supabase/PostgreSQL schema migration at `supabase/migrations/20261222220000_nexus_durable_missions.sql`.
+- Supabase/PostgreSQL schema migrations for durable missions and worker leases.\n- Atomic task claiming with `FOR UPDATE SKIP LOCKED`, lease heartbeats, lease expiry recovery, monotonically increasing fencing tokens, and stable task-ID idempotency keys.\n- Dependency-aware claiming: a task is not claimable until every declared prerequisite is completed.\n- Lease-guarded completion and retry/failure transitions; expired workers cannot renew or finalize work.
 
 ## Important boundary
 
 The repository interface is a contract, not a connected database implementation yet. Runtime task callbacks are never persisted. A future worker will resolve each persisted `taskType` through a trusted executor registry.
 
-The migration has been committed to Git only. It has not been applied to any hosted Supabase project. No credentials, database URL, or service-role key belong in this package or in client-side code.
+The migrations have been committed to Git only. They have not been applied to any hosted Supabase project. Worker execution is at-least-once: external side effects must use the stable `idempotencyKey` supplied with a claim. Fencing prevents stale workers from changing NEXUS task state, but cannot undo an external side effect already sent by a stale worker. No credentials, database URL, or service-role key belong in this package or in client-side code.
 
 ## Transaction requirements for the adapter
 

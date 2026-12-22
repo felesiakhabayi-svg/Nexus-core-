@@ -149,4 +149,118 @@ const integration = describe.skipIf(!databaseUrl)("PostgreSQL adapter against re
       status: "completed"
     })).rejects.toThrow("stale status");
   });
+
+  it("claims work once, fences stale workers, and completes only under the live lease", async () => {
+    const aggregate = await repository.createMission({
+      userId,
+      goal: "Verify worker lease fencing",
+      tasks: [{
+        key: "leased",
+        title: "Leased task",
+        taskType: "test.lease",
+        payload: {},
+        dependsOn: [],
+        requiresApproval: false,
+        maxAttempts: 3
+      }]
+    });
+    const claims = await Promise.all([
+      repository.claimNextTask({ workerId: "worker-a", leaseDurationSeconds: 60 }),
+      repository.claimNextTask({ workerId: "worker-b", leaseDurationSeconds: 60 })
+    ]);
+    const first = claims.find((claim) => claim !== null)!;
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    expect(first.task.attempts).toBe(1);
+    expect(first.leaseGeneration).toBe(1);
+    expect(first.idempotencyKey).toBe(first.task.id);
+
+    await pool.query("update nexus.tasks set lease_expires_at = now() - interval '1 second' where id = $1", [first.task.id]);
+    const second = await repository.claimNextTask({ workerId: "worker-b", leaseDurationSeconds: 60 });
+    expect(second?.workerId).toBe("worker-b");
+    expect(second?.task.attempts).toBe(2);
+    expect(second?.leaseGeneration).toBe(2);
+
+    await expect(repository.heartbeatTask({
+      taskId: first.task.id,
+      workerId: first.workerId,
+      leaseGeneration: first.leaseGeneration,
+      leaseDurationSeconds: 60
+    })).rejects.toThrow("Task lease lost");
+    await expect(repository.completeClaimedTask({
+      taskId: first.task.id,
+      workerId: first.workerId,
+      leaseGeneration: first.leaseGeneration,
+      output: { stale: true }
+    })).rejects.toThrow("Task lease lost");
+
+    const heartbeat = await repository.heartbeatTask({
+      taskId: second!.task.id,
+      workerId: second!.workerId,
+      leaseGeneration: second!.leaseGeneration,
+      leaseDurationSeconds: 60
+    });
+    expect(heartbeat.leaseGeneration).toBe(2);
+
+    const completed = await repository.completeClaimedTask({
+      taskId: second!.task.id,
+      workerId: second!.workerId,
+      leaseGeneration: second!.leaseGeneration,
+      output: { verified: true }
+    });
+    expect(completed.status).toBe("completed");
+    const finalState = await repository.getMission(aggregate.mission.id, userId);
+    expect(finalState?.events.map((event) => event.eventType)).toContain("task.completed");
+  });
+
+  it("marks a crashed task failed after its final lease expires", async () => {
+    const aggregate = await repository.createMission({
+      userId,
+      goal: "Verify exhausted crash recovery",
+      tasks: [{
+        key: "crash",
+        title: "Crash repeatedly",
+        taskType: "test.crash",
+        payload: {},
+        dependsOn: [],
+        requiresApproval: false,
+        maxAttempts: 2
+      }]
+    });
+    const first = await repository.claimNextTask({ workerId: "worker-a", leaseDurationSeconds: 60 });
+    expect(first?.task.attempts).toBe(1);
+    await pool.query("update nexus.tasks set lease_expires_at = now() - interval '1 second' where id = $1", [first!.task.id]);
+    const second = await repository.claimNextTask({ workerId: "worker-b", leaseDurationSeconds: 60 });
+    expect(second?.task.attempts).toBe(2);
+    await pool.query("update nexus.tasks set lease_expires_at = now() - interval '1 second' where id = $1", [second!.task.id]);
+
+    expect(await repository.claimNextTask({ workerId: "worker-c", leaseDurationSeconds: 60 })).toBeNull();
+    const finalState = await repository.getMission(aggregate.mission.id, userId);
+    expect(finalState?.tasks[0]?.status).toBe("failed");
+    expect(finalState?.tasks[0]?.attempts).toBe(2);
+    expect(finalState?.events.map((event) => event.eventType)).toContain("task.lease_expired_exhausted");
+  });
+
+  it("does not claim a dependent task until its prerequisite completes", async () => {
+    const aggregate = await repository.createMission({
+      userId,
+      goal: "Verify dependency-aware task claiming",
+      tasks: [
+        { key: "first", title: "First", taskType: "test.first", payload: {}, dependsOn: [], requiresApproval: false, maxAttempts: 2 },
+        { key: "second", title: "Second", taskType: "test.second", payload: {}, dependsOn: ["first"], requiresApproval: false, maxAttempts: 2 }
+      ]
+    });
+    const first = await repository.claimNextTask({ workerId: "worker-a", leaseDurationSeconds: 60 });
+    expect(first?.task.key).toBe("first");
+    expect(await repository.claimNextTask({ workerId: "worker-b", leaseDurationSeconds: 60 })).toBeNull();
+    await repository.completeClaimedTask({
+      taskId: first!.task.id,
+      workerId: first!.workerId,
+      leaseGeneration: first!.leaseGeneration,
+      output: { ok: true }
+    });
+    const second = await repository.claimNextTask({ workerId: "worker-b", leaseDurationSeconds: 60 });
+    expect(second?.task.key).toBe("second");
+    expect(second?.task.missionId).toBe(aggregate.mission.id);
+  });
+
 });
