@@ -46,7 +46,7 @@ class RecordingExecutor implements TransactionalSqlExecutor {
 
   private async record<Row>(sql: string, params: readonly unknown[], inTransaction: boolean): Promise<SqlResult<Row>> {
     this.calls.push({ sql, params, inTransaction });
-    if (this.failOnEventType && sql.includes(this.failOnEventType)) {
+    if (this.failOnEventType && (sql.includes(this.failOnEventType) || params[2] === this.failOnEventType)) {
       throw new Error("simulated event insert failure");
     }
     if (sql.includes("insert into nexus.approvals")) {
@@ -109,7 +109,7 @@ describe("PostgresMissionRepository transaction boundaries", () => {
     expect(db.calls).toHaveLength(2);
     expect(db.calls.every((call) => call.inTransaction)).toBe(true);
     expect(db.calls[0]?.sql).toContain("update nexus.approvals");
-    expect(db.calls[1]?.sql).toContain("'approval.approved'");
+    expect(db.calls[1]?.params[2]).toBe("approval.approved");
   });
 
   it("propagates a decision-audit failure so the approval update can roll back", async () => {
