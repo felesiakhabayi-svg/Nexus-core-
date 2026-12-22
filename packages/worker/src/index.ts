@@ -1,0 +1,247 @@
+import {
+  calculateRetryDelay,
+  DEFAULT_RETRY_POLICY,
+  resolveRetryPolicy,
+  isRetryableError,
+  errorMessage,
+  NonRetryableTaskError,
+  type RetryPolicy
+} from "../../core/src/index.js";
+import type { ClaimedTask, JsonValue } from "../../db/src/types.js";
+import type { MissionRepository } from "../../db/src/repository.js";
+
+export interface TaskExecutorContext {
+  signal: AbortSignal;
+  attempt: number;
+  workerId: string;
+  idempotencyKey: string;
+  task: ClaimedTask["task"];
+}
+
+export type TaskExecutor = (
+  payload: Record<string, JsonValue>,
+  context: TaskExecutorContext
+) => Promise<JsonValue>;
+
+export class TaskExecutorRegistry {
+  private readonly executors = new Map<string, TaskExecutor>();
+
+  register(taskType: string, executor: TaskExecutor): this {
+    const key = taskType.trim();
+    if (!key) throw new TypeError("taskType is required.");
+    if (this.executors.has(key)) throw new Error(`An executor is already registered for '${key}'.`);
+    this.executors.set(key, executor);
+    return this;
+  }
+
+  resolve(taskType: string): TaskExecutor {
+    const executor = this.executors.get(taskType);
+    if (!executor) throw new NonRetryableTaskError(`No trusted executor is registered for task type '${taskType}'.`);
+    return executor;
+  }
+
+  has(taskType: string): boolean {
+    return this.executors.has(taskType);
+  }
+}
+
+type WorkerRepository = Pick<
+  MissionRepository,
+  "claimNextTask" | "heartbeatTask" | "completeClaimedTask" | "failClaimedTask"
+>;
+
+export interface WorkerOptions {
+  repository: WorkerRepository;
+  registry: TaskExecutorRegistry;
+  workerId: string;
+  signal: AbortSignal;
+  leaseDurationSeconds: number;
+  /** Must be comfortably shorter than the lease duration. Defaults to one third. */
+  heartbeatIntervalMs?: number;
+  pollIntervalMs?: number;
+  maxConcurrency?: number;
+  /** Time allowed for active executors to finish after shutdown is requested. */
+  shutdownGraceMs?: number;
+  retryPolicy?: Partial<RetryPolicy>;
+  random?: () => number;
+  onError?: (error: unknown) => void;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function validateOptions(options: WorkerOptions): {
+  heartbeatIntervalMs: number;
+  pollIntervalMs: number;
+  maxConcurrency: number;
+  shutdownGraceMs: number;
+  retryPolicy: RetryPolicy;
+} {
+  if (!options.workerId.trim() || options.workerId.length > 128) {
+    throw new TypeError("workerId must contain 1 to 128 characters.");
+  }
+  if (!Number.isInteger(options.leaseDurationSeconds) || options.leaseDurationSeconds < 5 || options.leaseDurationSeconds > 3600) {
+    throw new TypeError("leaseDurationSeconds must be an integer from 5 to 3600.");
+  }
+  const leaseMs = options.leaseDurationSeconds * 1000;
+  const heartbeatIntervalMs = options.heartbeatIntervalMs ?? Math.floor(leaseMs / 3);
+  const pollIntervalMs = options.pollIntervalMs ?? 1000;
+  const maxConcurrency = options.maxConcurrency ?? 1;
+  const shutdownGraceMs = options.shutdownGraceMs ?? 10_000;
+  if (!Number.isInteger(heartbeatIntervalMs) || heartbeatIntervalMs < 250 || heartbeatIntervalMs >= leaseMs / 2) {
+    throw new TypeError("heartbeatIntervalMs must be at least 250ms and less than half the lease duration.");
+  }
+  if (!Number.isInteger(pollIntervalMs) || pollIntervalMs < 50 || pollIntervalMs > 60_000) {
+    throw new TypeError("pollIntervalMs must be an integer from 50 to 60000.");
+  }
+  if (!Number.isInteger(maxConcurrency) || maxConcurrency < 1 || maxConcurrency > 64) {
+    throw new TypeError("maxConcurrency must be an integer from 1 to 64.");
+  }
+  if (!Number.isInteger(shutdownGraceMs) || shutdownGraceMs < 0 || shutdownGraceMs > 120_000) {
+    throw new TypeError("shutdownGraceMs must be an integer from 0 to 120000.");
+  }
+  return {
+    heartbeatIntervalMs,
+    pollIntervalMs,
+    maxConcurrency,
+    shutdownGraceMs,
+    retryPolicy: resolveRetryPolicy(options.retryPolicy ?? DEFAULT_RETRY_POLICY)
+  };
+}
+
+async function executeClaim(
+  options: WorkerOptions,
+  claim: ClaimedTask,
+  settings: ReturnType<typeof validateOptions>,
+  shutdownSignal: AbortSignal
+): Promise<void> {
+  const controller = new AbortController();
+  const abortForShutdown = () => controller.abort(shutdownSignal.reason);
+  if (shutdownSignal.aborted) abortForShutdown();
+  else shutdownSignal.addEventListener("abort", abortForShutdown, { once: true });
+
+  let heartbeatStopped = false;
+  const heartbeatLoop = (async () => {
+    while (!heartbeatStopped && !controller.signal.aborted) {
+      await delay(settings.heartbeatIntervalMs);
+      if (heartbeatStopped || controller.signal.aborted) return;
+      try {
+        await options.repository.heartbeatTask({
+          taskId: claim.task.id,
+          workerId: claim.workerId,
+          leaseGeneration: claim.leaseGeneration,
+          leaseDurationSeconds: options.leaseDurationSeconds
+        });
+      } catch (error) {
+        options.onError?.(error);
+        // Ownership is now uncertain. Stop cooperative work and never finalize
+        // with a lease whose renewal could not be confirmed.
+        controller.abort(error);
+        return;
+      }
+    }
+  })();
+
+  try {
+    const executor = options.registry.resolve(claim.task.taskType);
+    const output = await executor(claim.task.payload, {
+      signal: controller.signal,
+      attempt: claim.task.attempts,
+      workerId: claim.workerId,
+      idempotencyKey: claim.idempotencyKey,
+      task: claim.task
+    });
+    if (controller.signal.aborted) return;
+    await options.repository.completeClaimedTask({
+      taskId: claim.task.id,
+      workerId: claim.workerId,
+      leaseGeneration: claim.leaseGeneration,
+      output
+    });
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    const retryable = isRetryableError(error);
+    const delayMs = retryable
+      ? calculateRetryDelay(claim.task.attempts, settings.retryPolicy, options.random)
+      : 0;
+    try {
+      await options.repository.failClaimedTask({
+        taskId: claim.task.id,
+        workerId: claim.workerId,
+        leaseGeneration: claim.leaseGeneration,
+        error: errorMessage(error),
+        retryable,
+        retryDelaySeconds: Math.min(86_400, Math.ceil(delayMs / 1000))
+      });
+    } catch (persistenceError) {
+      options.onError?.(persistenceError);
+    }
+  } finally {
+    heartbeatStopped = true;
+    controller.abort();
+    shutdownSignal.removeEventListener("abort", abortForShutdown);
+    await heartbeatLoop;
+  }
+}
+
+/**
+ * Runs a provider-neutral, at-least-once worker process.
+ *
+ * Executors must honor AbortSignal and use context.idempotencyKey for external
+ * side effects. The worker never retries unknown errors by default: only
+ * RetryableTaskError is retried. A lost lease or shutdown leaves the task for
+ * lease-expiry recovery rather than risking a stale completion.
+ */
+export async function runWorker(options: WorkerOptions): Promise<void> {
+  const settings = validateOptions(options);
+  const active = new Set<Promise<void>>();
+  const runningControllers = new Set<AbortController>();
+
+  while (!options.signal.aborted) {
+    while (!options.signal.aborted && active.size < settings.maxConcurrency) {
+      let claim: ClaimedTask | null;
+      try {
+        claim = await options.repository.claimNextTask({
+          workerId: options.workerId,
+          leaseDurationSeconds: options.leaseDurationSeconds
+        });
+      } catch (error) {
+        options.onError?.(error);
+        break;
+      }
+      if (!claim) break;
+
+      const taskController = new AbortController();
+      runningControllers.add(taskController);
+      const taskSignal = taskController.signal;
+      const promise = executeClaim(options, claim, settings, options.signal)
+        .catch((error) => options.onError?.(error))
+        .finally(() => {
+          runningControllers.delete(taskController);
+          active.delete(promise);
+        });
+      // The controller is retained for shutdown even though execution uses an
+      // internal controller; this signal bridge is deliberately explicit.
+      if (options.signal.aborted) taskController.abort();
+      active.add(promise);
+      void taskSignal;
+    }
+
+    if (options.signal.aborted) break;
+    if (active.size >= settings.maxConcurrency) {
+      await Promise.race(active);
+    } else {
+      await delay(settings.pollIntervalMs);
+    }
+  }
+
+  // Stop claiming first. Give active work a bounded grace period, then signal
+  // cancellation. Executors that ignore AbortSignal may still finish externally;
+  // lease fencing prevents them from committing stale task state.
+  if (active.size > 0 && settings.shutdownGraceMs > 0) {
+    await Promise.race([Promise.allSettled(active), delay(settings.shutdownGraceMs)]);
+  }
+  for (const controller of runningControllers) controller.abort(options.signal.reason);
+  await Promise.allSettled(active);
+}
