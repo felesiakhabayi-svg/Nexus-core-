@@ -37,6 +37,13 @@ describe("NEXUS database contracts", () => {
     expect(() => validateMissionInput(invalid)).toThrow("unknown dependency");
   });
 
+
+  it("rejects dependency cycles that would leave tasks permanently blocked", () => {
+    const invalid = structuredClone(validMission);
+    invalid.tasks[0]!.dependsOn = ["summarize"];
+    expect(() => validateMissionInput(invalid)).toThrow("cycle");
+  });
+
   it("rejects duplicate task keys", () => {
     const invalid = structuredClone(validMission);
     invalid.tasks[1]!.key = "research";

@@ -44,10 +44,18 @@ export class PostgresMissionRepository implements MissionRepository{
   const r=one((await this.db.query<E>(`insert into nexus.mission_events (mission_id,task_id,event_type,payload) values ($1,$2,$3,$4) returning ${EC}`,[i.missionId,i.taskId??null,i.eventType,i.payload??{}])).rows,"Event insert returned no row");return mapE(r);
  }
  async transitionMission(i:{missionId:string;expectedVersion:number;status:PersistedMission["status"]}):Promise<PersistedMission>{
-  const r=one((await this.db.query<M>(`update nexus.missions set status=$3,version=version+1,updated_at=now() where id=$1 and version=$2 returning ${MC}`,[i.missionId,i.expectedVersion,i.status])).rows,"Mission transition conflict: missing mission or stale version");return mapM(r);
+  return this.db.transaction(async tx=>{
+   const r=one((await tx.query<M>(`update nexus.missions set status=$3,version=version+1,updated_at=now() where id=$1 and version=$2 returning ${MC}`,[i.missionId,i.expectedVersion,i.status])).rows,"Mission transition conflict: missing mission or stale version");
+   await tx.query(`insert into nexus.mission_events (mission_id,event_type,payload) values ($1,'mission.status_changed',$2)`,[i.missionId,{status:i.status,version:Number(r.version)}]);
+   return mapM(r);
+  });
  }
  async transitionTask(i:{taskId:string;expectedStatus:PersistedTask["status"];status:PersistedTask["status"];attempts?:number;output?:JsonValue;error?:string|null;availableAt?:string}):Promise<PersistedTask>{
-  const r=one((await this.db.query<T>(`update nexus.tasks set status=$3,attempts=coalesce($4,attempts),output=case when $5 then $6::jsonb else output end,error=case when $7 then $8 else error end,available_at=coalesce($9::timestamptz,available_at),updated_at=now() where id=$1 and status=$2 returning ${TC}`,[i.taskId,i.expectedStatus,i.status,i.attempts,i.output!==undefined,i.output===undefined?null:JSON.stringify(i.output),i.error!==undefined,i.error??null,i.availableAt??null])).rows,"Task transition conflict: missing task or stale status");return mapT(r);
+  return this.db.transaction(async tx=>{
+   const r=one((await tx.query<T>(`update nexus.tasks set status=$3,attempts=coalesce($4,attempts),output=case when $5 then $6::jsonb else output end,error=case when $7 then $8 else error end,available_at=coalesce($9::timestamptz,available_at),updated_at=now() where id=$1 and status=$2 returning ${TC}`,[i.taskId,i.expectedStatus,i.status,i.attempts,i.output!==undefined,i.output===undefined?null:JSON.stringify(i.output),i.error!==undefined,i.error??null,i.availableAt??null])).rows,"Task transition conflict: missing task or stale status");
+   await tx.query(`insert into nexus.mission_events (mission_id,task_id,event_type,payload) values ($1,$2,'task.status_changed',$3)`,[r.mission_id,r.id,{status:i.status,attempts:r.attempts}]);
+   return mapT(r);
+  });
  }
  async createApproval(i:{missionId:string;taskId:string;userId:string;requestedPayloadHash:string;expiresAt?:string}):Promise<ApprovalRecord>{
   if(!/^[a-f0-9]{64}$/.test(i.requestedPayloadHash))throw new TypeError("requestedPayloadHash must be a lowercase SHA-256 digest");

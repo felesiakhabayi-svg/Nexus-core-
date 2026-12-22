@@ -144,5 +144,20 @@ export function validateMissionInput(input: CreateMissionInput): void {
     }
     assertJsonValue(task.payload, `tasks.${task.key}.payload`);
   }
+
+  // A dependency cycle would leave every task in that cycle permanently blocked.
+  const byKey = new Map(input.tasks.map((task) => [task.key, task]));
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  const visit = (key: string): void => {
+    if (visiting.has(key)) throw new TypeError(`Task dependencies contain a cycle involving '${key}'.`);
+    if (visited.has(key)) return;
+    visiting.add(key);
+    for (const dependency of byKey.get(key)!.dependsOn) visit(dependency);
+    visiting.delete(key);
+    visited.add(key);
+  };
+  for (const task of input.tasks) visit(task.key);
+
   assertJsonValue(input.metadata ?? {}, "metadata");
 }
