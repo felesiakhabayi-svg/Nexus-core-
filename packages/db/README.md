@@ -26,3 +26,16 @@ The migrations have been committed to Git only. They have not been applied to an
 - Append events rather than rewriting event history.
 - Bind every user-facing read to the authenticated owner.
 - Keep worker-only writes server-side.
+
+## Phase 2.3 worker runtime
+
+The provider-neutral worker runtime lives in `packages/worker`. It resolves persisted task types only through an explicitly registered trusted executor, claims work through the repository lease API, renews leases while executing, and finalizes only while the lease remains valid.
+
+- Bounded worker concurrency and configurable polling.
+- Graceful shutdown: stop claiming, allow a bounded completion window, then abort cooperative executors.
+- Stable task-ID idempotency key passed to every executor.
+- Explicit retry classification: only `RetryableTaskError` retries with capped exponential backoff and jitter; unknown/permanent errors become terminal.
+- Missing executor registrations fail closed as non-retryable errors.
+- Lost/uncertain leases abort cooperative work and leave recovery to lease expiry; stale results cannot be committed.
+
+The runtime is not deployed or connected to hosted Supabase. Executors must honor `AbortSignal`; external side effects still require downstream idempotency support. CPU-heavy work should use a separate process/worker-thread strategy rather than blocking this event loop.
