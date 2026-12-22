@@ -34,7 +34,7 @@ The provider-neutral worker runtime lives in `packages/worker`. It resolves pers
 - Bounded worker concurrency and configurable polling.
 - Graceful shutdown: stop claiming, allow a bounded completion window, then abort cooperative executors.
 - Stable task-ID idempotency key passed to every executor.
-- Explicit retry classification: only `RetryableTaskError` retries with capped exponential backoff and jitter; unknown/permanent errors become terminal.
+- Explicit retry classification: only `RetryableTaskError` retries with capped exponential backoff and jitter, bounded by both the worker retry policy and each task's `maxAttempts`; unknown/permanent errors become terminal.
 - Missing executor registrations fail closed as non-retryable errors.
 - Lost/uncertain leases abort cooperative work and leave recovery to lease expiry; stale results cannot be committed.
 
