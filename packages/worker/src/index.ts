@@ -2,11 +2,9 @@ import {
   calculateRetryDelay,
   DEFAULT_RETRY_POLICY,
   resolveRetryPolicy,
-  isRetryableError,
-  errorMessage,
-  NonRetryableTaskError,
   type RetryPolicy
 } from "../../core/src/index.js";
+import { isRetryableError, errorMessage, NonRetryableTaskError } from "../../core/src/errors.js";
 import type { ClaimedTask, JsonValue } from "../../db/src/types.js";
 import type { MissionRepository } from "../../db/src/repository.js";
 
