@@ -59,9 +59,17 @@ export class PostgresMissionRepository implements MissionRepository{
  }
  async createApproval(i:{missionId:string;taskId:string;userId:string;requestedPayloadHash:string;expiresAt?:string}):Promise<ApprovalRecord>{
   if(!/^[a-f0-9]{64}$/.test(i.requestedPayloadHash))throw new TypeError("requestedPayloadHash must be a lowercase SHA-256 digest");
-  const r=one((await this.db.query<A>(`insert into nexus.approvals (mission_id,task_id,user_id,requested_payload_hash,expires_at) select $1,$2,$3,$4,$5 where exists(select 1 from nexus.tasks t join nexus.missions m on m.id=t.mission_id where t.id=$2 and t.mission_id=$1 and m.user_id=$3) returning ${AC}`,[i.missionId,i.taskId,i.userId,i.requestedPayloadHash,i.expiresAt??null])).rows,"Approval rejected: task, mission, and owner must match");return mapA(r);
+  return this.db.transaction(async tx=>{
+   const r=one((await tx.query<A>(`insert into nexus.approvals (mission_id,task_id,user_id,requested_payload_hash,expires_at) select $1,$2,$3,$4,$5 where exists(select 1 from nexus.tasks t join nexus.missions m on m.id=t.mission_id where t.id=$2 and t.mission_id=$1 and m.user_id=$3) returning ${AC}`,[i.missionId,i.taskId,i.userId,i.requestedPayloadHash,i.expiresAt??null])).rows,"Approval rejected: task, mission, and owner must match");
+   await tx.query(`insert into nexus.mission_events (mission_id,task_id,event_type,payload) values ($1,$2,'approval.requested',$3)`,[i.missionId,i.taskId,{approvalId:r.id,requestedPayloadHash:i.requestedPayloadHash,expiresAt:i.expiresAt??null}]);
+   return mapA(r);
+  });
  }
  async decideApproval(i:{approvalId:string;userId:string;decision:"approved"|"rejected";reason?:string;expectedStatus:"pending"}):Promise<ApprovalRecord>{
-  const r=one((await this.db.query<A>(`update nexus.approvals set status=$3,decision_reason=$4,approved_by=$2,decided_at=now() where id=$1 and user_id=$2 and status=$5 and (expires_at is null or expires_at>now()) returning ${AC}`,[i.approvalId,i.userId,i.decision,i.reason??null,i.expectedStatus])).rows,"Approval decision conflict: not pending, expired, or not owned");return mapA(r);
+  return this.db.transaction(async tx=>{
+   const r=one((await tx.query<A>(`update nexus.approvals set status=$3,decision_reason=$4,approved_by=$2,decided_at=now() where id=$1 and user_id=$2 and status=$5 and (expires_at is null or expires_at>now()) returning ${AC}`,[i.approvalId,i.userId,i.decision,i.reason??null,i.expectedStatus])).rows,"Approval decision conflict: not pending, expired, or not owned");
+   await tx.query(`insert into nexus.mission_events (mission_id,task_id,event_type,payload) values ($1,$2,$3,$4)`,[r.mission_id,r.task_id,`approval.${i.decision}`,{approvalId:r.id,reason:i.reason??null}]);
+   return mapA(r);
+  });
  }
 }
