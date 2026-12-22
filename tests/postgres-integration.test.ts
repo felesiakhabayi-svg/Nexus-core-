@@ -263,4 +263,44 @@ const integration = describe.skipIf(!databaseUrl)("PostgreSQL adapter against re
     expect(second?.task.missionId).toBe(aggregate.mission.id);
   });
 
+
+  it("schedules retryable worker failures and stops after the configured attempt limit", async () => {
+    const aggregate = await repository.createMission({
+      userId,
+      goal: "Verify worker retry transitions",
+      tasks: [{
+        key: "retry",
+        title: "Retryable task",
+        taskType: "test.retry",
+        payload: {},
+        dependsOn: [],
+        requiresApproval: false,
+        maxAttempts: 2
+      }]
+    });
+    const first = await repository.claimNextTask({ workerId: "worker-a", leaseDurationSeconds: 60 });
+    const retry = await repository.failClaimedTask({
+      taskId: first!.task.id,
+      workerId: first!.workerId,
+      leaseGeneration: first!.leaseGeneration,
+      error: "Temporary upstream failure",
+      retryDelaySeconds: 0
+    });
+    expect(retry.status).toBe("retry_wait");
+    const second = await repository.claimNextTask({ workerId: "worker-b", leaseDurationSeconds: 60 });
+    expect(second?.idempotencyKey).toBe(first?.idempotencyKey);
+    const failed = await repository.failClaimedTask({
+      taskId: second!.task.id,
+      workerId: second!.workerId,
+      leaseGeneration: second!.leaseGeneration,
+      error: "Failure after retry"
+    });
+    expect(failed.status).toBe("failed");
+    expect(failed.attempts).toBe(2);
+    const finalState = await repository.getMission(aggregate.mission.id, userId);
+    expect(finalState?.events.map((event) => event.eventType)).toEqual(
+      expect.arrayContaining(["task.retry_scheduled", "task.failed"])
+    );
+  });
+
 });
