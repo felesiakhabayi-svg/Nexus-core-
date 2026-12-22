@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   validate:
-    name: Typecheck and test
+    name: Typecheck and unit tests
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -32,5 +32,46 @@ jobs:
       - name: TypeScript typecheck
         run: npm run typecheck
 
-      - name: Run tests
+      - name: Run unit tests
         run: npm test
+
+  postgres-integration:
+    name: PostgreSQL integration tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: nexus
+          POSTGRES_PASSWORD: nexus_test_password
+          POSTGRES_DB: nexus_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nexus -d nexus_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://nexus:nexus_test_password@localhost:5432/nexus_test
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Prepare minimal Supabase auth compatibility objects
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/postgres-bootstrap.sql
+
+      - name: Apply NEXUS database migration to ephemeral CI database
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261222220000_nexus_durable_missions.sql
+
+      - name: Run real PostgreSQL adapter tests
+        run: npx vitest run tests/postgres-integration.test.ts
