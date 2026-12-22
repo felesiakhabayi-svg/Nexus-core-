@@ -145,19 +145,21 @@ export class PostgresMissionRepository implements MissionRepository{
    return mapT(r);
   });
  }
- async failClaimedTask(i:{taskId:string;workerId:string;leaseGeneration:number;error:string;retryDelaySeconds?:number}):Promise<PersistedTask>{
+ async failClaimedTask(i:{taskId:string;workerId:string;leaseGeneration:number;error:string;retryable?:boolean;retryDelaySeconds?:number}):Promise<PersistedTask>{
   const delay=i.retryDelaySeconds??0;
+  const retryable=i.retryable??true;
   if(!i.workerId.trim()||!Number.isInteger(i.leaseGeneration)||i.leaseGeneration<1)throw new TypeError("A valid workerId and leaseGeneration are required");
   if(!i.error.trim())throw new TypeError("error is required");
+  if(typeof retryable!=="boolean")throw new TypeError("retryable must be a boolean");
   if(!Number.isInteger(delay)||delay<0||delay>86400)throw new TypeError("retryDelaySeconds must be an integer from 0 to 86400");
   return this.db.transaction(async tx=>{
    const r=(await tx.query<T>(`update nexus.tasks set
-    status=case when attempts<max_attempts then 'retry_wait' else 'failed' end,
-    error=$4,available_at=case when attempts<max_attempts then now()+($5::integer*interval '1 second') else available_at end,
+    status=case when $6::boolean and attempts<max_attempts then 'retry_wait' else 'failed' end,
+    error=$4,available_at=case when $6::boolean and attempts<max_attempts then now()+($5::integer*interval '1 second') else available_at end,
     lease_owner=null,lease_expires_at=null,heartbeat_at=null,
-    completed_at=case when attempts<max_attempts then null else now() end,updated_at=now()
+    completed_at=case when $6::boolean and attempts<max_attempts then null else now() end,updated_at=now()
     where id=$1 and status='running' and lease_owner=$2 and lease_generation=$3 and lease_expires_at>now()
-    returning ${TC}`,[i.taskId,i.workerId,i.leaseGeneration,i.error,delay])).rows[0];
+    returning ${TC}`,[i.taskId,i.workerId,i.leaseGeneration,i.error,delay,retryable])).rows[0];
    if(!r)throw new TaskLeaseLostError();
    const event=r.status==="retry_wait"?"task.retry_scheduled":"task.failed";
    await tx.query(`insert into nexus.mission_events (mission_id,task_id,event_type,payload) values ($1,$2,$3,$4)`,[r.mission_id,r.id,event,{workerId:i.workerId,leaseGeneration:i.leaseGeneration,attempts:r.attempts,error:i.error,availableAt:iso(r.available_at)}]);
