@@ -1,5 +1,7 @@
 import type {
-  ApprovalRecord,\n  ClaimedTask,\n  TaskLeaseHeartbeat,
+  ApprovalRecord,
+  ClaimedTask,
+  TaskLeaseHeartbeat,
   CreateMissionInput,
   MissionAggregate,
   MissionEvent,
