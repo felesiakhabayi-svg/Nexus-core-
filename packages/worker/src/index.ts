@@ -168,7 +168,7 @@ async function executeClaim(
     });
   } catch (error) {
     if (controller.signal.aborted) return;
-    const retryable = isRetryableError(error);
+    const retryable = isRetryableError(error) && claim.task.attempts <= settings.retryPolicy.maxRetries;
     const delayMs = retryable
       ? calculateRetryDelay(claim.task.attempts, settings.retryPolicy, options.random)
       : 0;
