@@ -68,6 +68,7 @@ export interface MissionRepository {
     workerId: string;
     leaseGeneration: number;
     error: string;
+    retryable?: boolean;
     retryDelaySeconds?: number;
   }): Promise<PersistedTask>;
   createApproval(input: {
