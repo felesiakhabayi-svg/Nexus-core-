@@ -177,6 +177,25 @@ export class PostgresTaskActionRepository {
     });
   }
 
+  async listUnknown(input: { userId?: string; limit?: number } = {}): Promise<TaskActionRecord[]> {
+    const limit = input.limit ?? 50;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw new TypeError("limit must be an integer from 1 to 100.");
+    }
+    if (input.userId !== undefined && !input.userId.trim()) {
+      throw new TypeError("userId cannot be blank.");
+    }
+    const rows = await this.db.query<ActionRow>(
+      `select a.${COLUMNS.replaceAll(",", ",a.")} from nexus.task_actions a
+       join nexus.tasks t on t.id=a.task_id
+       join nexus.missions m on m.id=t.mission_id
+       where a.status='unknown' and ($1::uuid is null or m.user_id=$1)
+       order by a.updated_at asc, a.id asc limit $2`,
+      [input.userId ?? null, limit]
+    );
+    return rows.rows.map(mapAction);
+  }
+
   /** Only call after provider lookup proves success or proves no side effect occurred. */
   async resolveUnknown(input: {
     taskId: string; actionKey: string; resolution: "succeeded" | "not_executed";
