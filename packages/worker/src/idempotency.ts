@@ -78,7 +78,7 @@ export async function runIdempotentAction<T extends JsonValue>(input: {
       actionKey: input.actionKey,
       leaseGeneration: input.context.leaseGeneration,
       result: response.result,
-      providerReference: response.providerReference
+      ...(response.providerReference === undefined ? {} : { providerReference: response.providerReference })
     });
     return response.result;
   } catch (error) {
