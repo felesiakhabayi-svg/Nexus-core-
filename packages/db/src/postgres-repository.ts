@@ -50,7 +50,8 @@ async function reconcileMission(tx:SqlConnection,missionId:string):Promise<void>
  if(mission)await tx.query(`insert into nexus.mission_events (mission_id,event_type,payload)
   values ($1,'mission.reconciled',$2)`,[mission.id,{status:mission.status,version:Number(mission.version)}]);
 }
-\n/** PostgreSQL implementation. Inject a trusted server-side parameterized SQL client. */
+
+/** PostgreSQL implementation. Inject a trusted server-side parameterized SQL client. */
 export class PostgresMissionRepository implements MissionRepository{
  constructor(private readonly db:TransactionalSqlExecutor){}
  async createMission(i:CreateMissionInput):Promise<MissionAggregate>{
