@@ -74,6 +74,9 @@ jobs:
         run: |
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261222220000_nexus_durable_missions.sql
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261223010000_nexus_worker_leases.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261224010000_nexus_task_actions.sql
 
       - name: Run real PostgreSQL adapter tests
-        run: npx vitest run tests/postgres-integration.test.ts
+        run: |
+          npx vitest run tests/postgres-integration.test.ts
+          npx vitest run tests/task-actions.integration.test.ts
