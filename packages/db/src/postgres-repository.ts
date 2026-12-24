@@ -101,6 +101,7 @@ export class PostgresMissionRepository implements MissionRepository{
     set status='failed',error=coalesce(error,'Worker lease expired after retry budget was exhausted.'),
         lease_owner=null,lease_expires_at=null,heartbeat_at=null,completed_at=now(),updated_at=now()
     where status='running' and lease_expires_at<=now() and attempts>=max_attempts
+      and not exists (select 1 from nexus.task_actions a where a.task_id=nexus.tasks.id and a.status='unknown')
     returning id,mission_id,attempts
    )
    insert into nexus.mission_events (mission_id,task_id,event_type,payload)
@@ -113,6 +114,7 @@ export class PostgresMissionRepository implements MissionRepository{
     from nexus.tasks t
     join nexus.missions m on m.id=t.mission_id
     where m.status in ('pending','running')
+      and not exists (select 1 from nexus.task_actions a where a.task_id=t.id and a.status='unknown')
       and (
         (t.status in ('pending','retry_wait') and t.available_at<=now())
         or (t.status='running' and t.lease_expires_at<=now() and t.attempts<t.max_attempts)
