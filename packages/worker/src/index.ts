@@ -274,3 +274,6 @@ export async function runWorker(options: WorkerOptions): Promise<void> {
     await Promise.race([Promise.allSettled(active), delay(settings.shutdownGraceMs)]);
   }
 }
+
+export { reconcileUnknownActions } from "./reconciliation.js";
+export type { ExternalActionProviderLookup, ExternalActionReconciliationStore, ProviderLookupResult, ReconciliationReport } from "./reconciliation.js";
