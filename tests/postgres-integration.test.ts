@@ -310,15 +310,26 @@ const integration = describe.skipIf(!databaseUrl)("PostgreSQL adapter against re
     const aggregate = await repository.createMission({
       userId,
       goal: "Verify exhausted crash recovery",
-      tasks: [{
-        key: "crash",
-        title: "Crash repeatedly",
-        taskType: "test.crash",
-        payload: {},
-        dependsOn: [],
-        requiresApproval: false,
-        maxAttempts: 2
-      }]
+      tasks: [
+        {
+          key: "crash",
+          title: "Crash repeatedly",
+          taskType: "test.crash",
+          payload: {},
+          dependsOn: [],
+          requiresApproval: false,
+          maxAttempts: 2
+        },
+        {
+          key: "after-crash",
+          title: "Must remain blocked after terminal failure",
+          taskType: "test.after-crash",
+          payload: {},
+          dependsOn: ["crash"],
+          requiresApproval: false,
+          maxAttempts: 2
+        }
+      ]
     });
     const first = await repository.claimNextTask({ workerId: "worker-a", leaseDurationSeconds: 60 });
     expect(first?.task.attempts).toBe(1);
@@ -331,7 +342,50 @@ const integration = describe.skipIf(!databaseUrl)("PostgreSQL adapter against re
     const finalState = await repository.getMission(aggregate.mission.id, userId);
     expect(finalState?.tasks[0]?.status).toBe("failed");
     expect(finalState?.tasks[0]?.attempts).toBe(2);
+    expect(finalState?.tasks[1]?.status).toBe("pending");
+    expect(finalState?.mission.status).toBe("failed");
     expect(finalState?.events.map((event) => event.eventType)).toContain("task.lease_expired_exhausted");
+    expect(finalState?.events.map((event) => event.eventType)).toContain("mission.reconciled");
+  });
+
+
+  it("reclaims a crashed prerequisite and resumes a multi-task mission", async () => {
+    const aggregate = await repository.createMission({
+      userId,
+      goal: "Resume a multi-task mission after a worker crash",
+      tasks: [
+        { key: "prepare", title: "Prepare", taskType: "test.prepare", payload: {}, dependsOn: [], requiresApproval: false, maxAttempts: 2 },
+        { key: "finish", title: "Finish", taskType: "test.finish", payload: {}, dependsOn: ["prepare"], requiresApproval: false, maxAttempts: 2 }
+      ]
+    });
+    const first = await repository.claimNextTask({ workerId: "worker-crashed", leaseDurationSeconds: 60 });
+    expect(first?.task.key).toBe("prepare");
+    await pool.query("update nexus.tasks set lease_expires_at = now() - interval '1 second' where id = $1", [first!.task.id]);
+
+    const recovered = await repository.claimNextTask({ workerId: "worker-recovery", leaseDurationSeconds: 60 });
+    expect(recovered?.task.key).toBe("prepare");
+    expect(recovered?.task.attempts).toBe(2);
+    expect(recovered?.leaseGeneration).toBe(2);
+
+    await repository.completeClaimedTask({
+      taskId: recovered!.task.id,
+      workerId: recovered!.workerId,
+      leaseGeneration: recovered!.leaseGeneration,
+      output: { recovered: true }
+    });
+    const next = await repository.claimNextTask({ workerId: "worker-recovery", leaseDurationSeconds: 60 });
+    expect(next?.task.key).toBe("finish");
+    await repository.completeClaimedTask({
+      taskId: next!.task.id,
+      workerId: next!.workerId,
+      leaseGeneration: next!.leaseGeneration,
+      output: { done: true }
+    });
+
+    const finalState = await repository.getMission(aggregate.mission.id, userId);
+    expect(finalState?.tasks.map((task) => task.status)).toEqual(["completed", "completed"]);
+    expect(finalState?.mission.status).toBe("completed");
+    expect(finalState?.events.map((event) => event.eventType)).toContain("mission.reconciled");
   });
 
   it("does not claim a dependent task until its prerequisite completes", async () => {
