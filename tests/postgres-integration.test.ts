@@ -340,7 +340,11 @@ const integration = describe.skipIf(!databaseUrl)("PostgreSQL adapter against re
         }
       ]
     });
+    await pool.query(`update nexus.tasks
+      set available_at = case when task_key = 'crash' then now() - interval '2 seconds' else now() - interval '1 second' end
+      where mission_id = $1`, [aggregate.mission.id]);
     const first = await repository.claimNextTask({ workerId: "worker-a", leaseDurationSeconds: 60 });
+    expect(first?.task.key).toBe("crash");
     expect(first?.task.attempts).toBe(1);
     await pool.query("update nexus.tasks set lease_expires_at = now() - interval '1 second' where id = $1", [first!.task.id]);
     const second = await repository.claimNextTask({ workerId: "worker-b", leaseDurationSeconds: 60 });
