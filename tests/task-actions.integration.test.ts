@@ -40,6 +40,7 @@ describe.skipIf(!databaseUrl)("PostgreSQL external action ledger", () => {
 
   beforeAll(async () => {
     await pool.query("insert into auth.users (id) values ($1) on conflict (id) do nothing", [userId]);
+    await pool.query("delete from nexus.missions");
   });
   afterAll(async () => {
     await pool.query("delete from auth.users where id=$1", [userId]);
@@ -58,7 +59,7 @@ describe.skipIf(!databaseUrl)("PostgreSQL external action ledger", () => {
 
   const input = (taskId: string, leaseGeneration: number, workerId = "worker-a") => ({
     taskId, workerId, leaseGeneration, actionKey: "create-report",
-    payloadHash: "a".repeat(64), providerIdempotencyKey: "nexus-provider-report-unique"
+    payloadHash: "a".repeat(64), providerIdempotencyKey: `nexus-provider-${taskId}`
   });
 
   it("records intent before execution and returns the existing success receipt", async () => {
