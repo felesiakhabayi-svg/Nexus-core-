@@ -12,7 +12,7 @@ function record(status: TaskActionRecord["status"], result?: unknown): TaskActio
 }
 
 function store(initial: TaskActionRecord["status"] = "prepared") {
-  let current = record(initial);
+  let current = record(initial, initial === "succeeded" ? { delivered: true } : undefined);
   const calls: string[] = [];
   const repository: ExternalActionStore = {
     prepare: async input => {
@@ -60,7 +60,7 @@ describe("external action idempotency", () => {
       payload: { recipient: "example", body: "hello" },
       execute: async () => { providerCalls++; return { result: { duplicate: true } }; }
     });
-    expect(result).toBeUndefined();
+    expect(result).toEqual({ delivered: true });
     expect(providerCalls).toBe(0);
   });
 
