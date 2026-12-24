@@ -8,7 +8,7 @@ import { isRetryableError, errorMessage, NonRetryableTaskError } from "../../cor
 import type { ClaimedTask, JsonValue } from "../../db/src/types.js";
 import type { MissionRepository } from "../../db/src/repository.js";
 import type { ExternalActionStore } from "./idempotency.js";
-import { runIdempotentAction } from "./idempotency.js";
+import { runIdempotentAction, ExternalActionOutcomeUnknownError } from "./idempotency.js";
 
 export interface TaskExecutorContext {
   signal: AbortSignal;
@@ -192,6 +192,12 @@ async function executeClaim(
     });
   } catch (error) {
     if (controller.signal.aborted) return;
+    if (error instanceof ExternalActionOutcomeUnknownError) {
+      // Keep the task recoverable but unclaimable until an operator reconciles
+      // the provider outcome. The lease expires naturally; no retry is scheduled.
+      options.onError?.(error);
+      return;
+    }
     const retryable = isRetryableError(error) && claim.task.attempts <= settings.retryPolicy.maxRetries;
     const delayMs = retryable
       ? calculateRetryDelay(claim.task.attempts, settings.retryPolicy, options.random)
