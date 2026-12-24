@@ -130,10 +130,19 @@ export class PostgresTaskActionRepository {
   }
 
   async succeed(input: {
-    taskId: string; actionKey: string; leaseGeneration: number;
+    taskId: string; actionKey: string; workerId: string; leaseGeneration: number;
     result: JsonValue; providerReference?: string;
   }): Promise<TaskActionRecord> {
+    if (!input.workerId.trim() || !Number.isInteger(input.leaseGeneration) || input.leaseGeneration < 1) {
+      throw new TypeError("A valid workerId and leaseGeneration are required.");
+    }
     return this.db.transaction(async tx => {
+      // Lock the task row so a concurrent lease reclaim cannot race the receipt write.
+      const lease = (await tx.query<{ id: string }>(
+        "select id from nexus.tasks where id=$1 and status='running' and lease_owner=$2 and lease_generation=$3 and lease_expires_at>now() for update",
+        [input.taskId, input.workerId, input.leaseGeneration]
+      )).rows[0];
+      if (!lease) throw new TaskActionConflictError("Cannot record success without the current live task lease.");
       const row = (await tx.query<ActionRow>(
         `update nexus.task_actions set status='succeeded',result=$4::jsonb,provider_reference=$5,
            last_error=null,updated_at=now()
