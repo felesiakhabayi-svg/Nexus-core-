@@ -97,6 +97,7 @@ describe.skipIf(!databaseUrl)("PostgreSQL external action ledger", () => {
     expect(recovered?.task.id).toBe(claim.task.id);
     const unknown = await actions.prepare(input(claim.task.id, recovered!.leaseGeneration, "worker-b"));
     expect(unknown.status).toBe("unknown");
+    expect(await missions.claimNextTask({ workerId: "worker-c", leaseDurationSeconds: 60 })).toBeNull();
     await expect(actions.begin({ taskId: claim.task.id, actionKey: "create-report", workerId: "worker-b", leaseGeneration: recovered!.leaseGeneration })).rejects.toThrow("not prepared");
     const resolved = await actions.resolveUnknown({
       taskId: claim.task.id, actionKey: "create-report", resolution: "succeeded",
@@ -104,6 +105,9 @@ describe.skipIf(!databaseUrl)("PostgreSQL external action ledger", () => {
       reason: "Provider lookup confirmed the original create request succeeded."
     });
     expect(resolved.status).toBe("succeeded");
+    const resumed = await missions.claimNextTask({ workerId: "worker-c", leaseDurationSeconds: 60 });
+    expect(resumed?.task.id).toBe(claim.task.id);
+    expect(resumed?.task.attempts).toBe(3);
   });
 
   it("rejects action-key reuse with a changed payload or provider key", async () => {
