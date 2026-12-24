@@ -32,3 +32,17 @@ Build and test a deterministic TypeScript orchestration foundation using mock pr
 ## Status
 
 Architecture and implementation planning stage. No live cloud workers, paid APIs, or production automation are enabled.
+## External action idempotency and crash recovery
+
+Executors should use `context.runExternalAction(actionKey, payload, execute)` for every external side effect (for example sending a message, creating a file, or provisioning a resource). The action key identifies one logical operation within a task and must remain stable across retries. The helper hashes a canonical JSON payload and derives a stable provider idempotency key from the task ID and action key; providers must receive that key unchanged.
+
+The PostgreSQL `nexus.task_actions` ledger records intent before a provider call and stores a durable receipt after success:
+
+- `prepared`: intent recorded; safe to begin when a valid task lease is held.
+- `executing`: provider call may be in progress. If a newer worker lease takes over before a receipt is recorded, recovery changes this to `unknown`.
+- `succeeded`: provider receipt/result is durable; retries return it without calling the provider again.
+- `unknown`: provider may have performed the side effect. The worker refuses to replay it. Reconcile by looking up the provider's idempotency key/reference, then call `resolveUnknown` with either `succeeded` or `not_executed` only when supported by provider evidence.
+
+If a provider supports idempotency keys, pass the stable key to it. If it does not, NEXUS cannot guarantee exactly-once external effects; ambiguous outcomes must be reconciled rather than blindly retried. A provider timeout is not proof that the provider did nothing.
+
+The action ledger migration is committed to Git for review only. It has not been applied to hosted Supabase, and no live provider integrations are enabled.
