@@ -46,3 +46,22 @@ The PostgreSQL `nexus.task_actions` ledger records intent before a provider call
 If a provider supports idempotency keys, pass the stable key to it. If it does not, NEXUS cannot guarantee exactly-once external effects; ambiguous outcomes must be reconciled rather than blindly retried. A provider timeout is not proof that the provider did nothing.
 
 The action ledger migration is committed to Git for review only. It has not been applied to hosted Supabase, and no live provider integrations are enabled.
+
+
+## External action reconciliation
+
+The worker package exports `reconcileUnknownActions` for provider adapters that can look up an operation by its stable idempotency key. The database repository exposes `listUnknown({ userId, limit })` to retrieve unresolved records within an owner scope.
+
+A provider adapter must classify lookup results conservatively:
+
+- `succeeded`: provider returns a durable receipt/result; NEXUS records it.
+- `not_executed` with `definitive: true`: provider guarantees the idempotency key was not accepted; NEXUS returns the action to `prepared`.
+- `not_executed` with `definitive: false`, or `indeterminate`: NEXUS leaves the action `unknown`.
+
+A normal "not found" response from an eventually consistent provider is **not** proof that an operation did not happen. Provider adapters must never mark a result definitive unless the provider's API semantics justify that claim. No provider adapters or live external integrations are configured yet.
+
+The worker now also checks cancellation immediately before making the provider request, and the database requires the same live worker lease when recording success. This narrows stale-worker races; provider-side idempotency keys remain essential because a lease can be lost at any time during a network request.
+
+## Dependency security
+
+CI runs `npm audit --audit-level=moderate`. Vitest was upgraded from the vulnerable 2.x line to the patched 4.1.12 release. The audit must pass before typechecking and tests can pass. The repository still needs a committed lockfile for fully reproducible dependency resolution; CI currently generates the dependency tree during installation.
