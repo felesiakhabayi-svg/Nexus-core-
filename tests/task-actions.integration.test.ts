@@ -116,6 +116,8 @@ describe.skipIf(!databaseUrl)("PostgreSQL external action ledger", () => {
     expect(recovered?.task.id).toBe(claim.task.id);
     const unknown = await actions.prepare(input(claim.task.id, recovered!.leaseGeneration, "worker-b"));
     expect(unknown.status).toBe("unknown");
+    const unresolved = await actions.listUnknown({ userId, limit: 10 });
+    expect(unresolved.some(action => action.taskId === claim.task.id && action.actionKey === "create-report")).toBe(true);
     expect(await missions.claimNextTask({ workerId: "worker-c", leaseDurationSeconds: 60 })).toBeNull();
     await expect(actions.begin({ taskId: claim.task.id, actionKey: "create-report", workerId: "worker-b", leaseGeneration: recovered!.leaseGeneration })).rejects.toThrow("not prepared");
     const resolved = await actions.resolveUnknown({
