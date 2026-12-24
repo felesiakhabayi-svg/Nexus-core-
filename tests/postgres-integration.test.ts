@@ -170,6 +170,47 @@ const integration = describe.skipIf(!databaseUrl)("PostgreSQL adapter against re
     expect(await repository.claimNextTask({ workerId: "rejected-worker", leaseDurationSeconds: 60 })).toBeNull();
   });
 
+  it("rolls back approval decisions when the mission is not waiting for approval", async () => {
+    const aggregate = await repository.createMission({
+      userId,
+      goal: "Verify approval cannot resume an inconsistent mission",
+      tasks: [{
+        key: "guarded",
+        title: "Guarded task",
+        taskType: "test.guarded",
+        payload: {},
+        dependsOn: [],
+        requiresApproval: true,
+        maxAttempts: 2
+      }]
+    });
+    const task = aggregate.tasks[0]!;
+    await repository.transitionTask({
+      taskId: task.id,
+      expectedStatus: "pending",
+      status: "waiting_approval"
+    });
+    const approval = await repository.createApproval({
+      missionId: aggregate.mission.id,
+      taskId: task.id,
+      userId,
+      requestedPayloadHash: "c".repeat(64)
+    });
+
+    await expect(repository.decideApproval({
+      approvalId: approval.id,
+      userId,
+      decision: "approved",
+      expectedStatus: "pending"
+    })).rejects.toThrow("mission is not waiting for approval");
+
+    const unchanged = await repository.getMission(aggregate.mission.id, userId);
+    expect(unchanged?.mission.status).toBe("pending");
+    expect(unchanged?.tasks[0]?.status).toBe("waiting_approval");
+    expect(unchanged?.approvals[0]?.status).toBe("pending");
+    expect(unchanged?.events.map((event) => event.eventType)).not.toContain("approval.approved");
+  });
+
   it("rejects stale mission versions and duplicate task transitions", async () => {
     const aggregate = await repository.createMission({
       userId,
