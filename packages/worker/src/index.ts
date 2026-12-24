@@ -234,7 +234,8 @@ export async function runWorker(options: WorkerOptions): Promise<void> {
 
     if (options.signal.aborted) break;
     if (active.size >= settings.maxConcurrency) {
-      await Promise.race(active);
+      // Wake promptly when shutdown is requested, even if every executor is still running.
+      await Promise.race([...active, delay(settings.pollIntervalMs, options.signal)]);
     } else {
       await delay(settings.pollIntervalMs, options.signal);
     }
