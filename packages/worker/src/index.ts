@@ -247,5 +247,9 @@ export async function runWorker(options: WorkerOptions): Promise<void> {
     await Promise.race([Promise.allSettled(active), delay(settings.shutdownGraceMs)]);
   }
   for (const controller of runningControllers) controller.abort(options.signal.reason);
-  await Promise.allSettled(active);
+  // Do not let a non-cooperative executor keep the worker shutdown promise open
+  // forever. Its lease will expire and another worker can safely recover it.
+  if (active.size > 0) {
+    await Promise.race([Promise.allSettled(active), delay(settings.shutdownGraceMs)]);
+  }
 }
