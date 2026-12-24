@@ -32,7 +32,6 @@ async function reconcileMission(tx:SqlConnection,missionId:string):Promise<void>
  const r=await tx.query<{id:string;status:PersistedMission["status"];version:number|string}>(`with derived as (
   select case
    when exists(select 1 from nexus.tasks where mission_id=$1 and status='failed')
-    and not exists(select 1 from nexus.tasks where mission_id=$1 and status='running')
     then 'failed'
    when exists(select 1 from nexus.tasks where mission_id=$1)
     and not exists(select 1 from nexus.tasks where mission_id=$1 and status<>'completed')
