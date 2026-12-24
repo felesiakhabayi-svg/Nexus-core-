@@ -80,9 +80,9 @@ const integration = describe.skipIf(!databaseUrl)("PostgreSQL adapter against re
     const running = await repository.transitionMission({
       missionId: aggregate.mission.id,
       expectedVersion: aggregate.mission.version,
-      status: "running"
+      status: "waiting_approval"
     });
-    expect(running.status).toBe("running");
+    expect(running.status).toBe("waiting_approval");
     expect(running.version).toBe(aggregate.mission.version + 1);
 
     const waiting = await repository.transitionTask({
@@ -108,6 +108,12 @@ const integration = describe.skipIf(!databaseUrl)("PostgreSQL adapter against re
       expectedStatus: "pending"
     });
     expect(decided.status).toBe("approved");
+
+    const resumed = await repository.getMission(aggregate.mission.id, userId);
+    expect(resumed?.mission.status).toBe("running");
+    expect(resumed?.tasks[0]?.status).toBe("pending");
+    const resumedClaim = await repository.claimNextTask({ workerId: "approval-resume-worker", leaseDurationSeconds: 60 });
+    expect(resumedClaim?.task.id).toBe(task.id);
 
     const finalState = await repository.getMission(aggregate.mission.id, userId);
     expect(finalState?.approvals[0]?.status).toBe("approved");
