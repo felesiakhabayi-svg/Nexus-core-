@@ -31,7 +31,7 @@ const taskRow = {
 
 const missionRow = {
   id: "mission-1", user_id: "user-1", goal: "Test approval",
-  status: "running", version: 2, metadata: {},
+  status: "waiting_approval", version: 2, metadata: {},
   created_at: "2026-12-22T10:00:00.000Z", updated_at: "2026-12-22T10:01:00.000Z"
 };
 
@@ -78,11 +78,12 @@ class RecordingExecutor implements TransactionalSqlExecutor {
         } as Row]
       };
     }
+    if (sql.includes("update nexus.missions")) {
+      if (missionRow.status !== "waiting_approval") return { rows: [] };
+      return { rows: [{ ...missionRow, status: params[1] } as Row] };
+    }
     if (sql.includes("update nexus.tasks")) {
       return { rows: [{ ...taskRow, status: params[1], error: params[2] } as Row] };
-    }
-    if (sql.includes("update nexus.missions")) {
-      return { rows: [{ ...missionRow, status: params[1] } as Row] };
     }
     return { rows: [] };
   }
@@ -130,9 +131,25 @@ describe("PostgresMissionRepository transaction boundaries", () => {
     expect(db.calls).toHaveLength(6);
     expect(db.calls.every((call) => call.inTransaction)).toBe(true);
     expect(db.calls[0]?.sql).toContain("update nexus.approvals");
-    expect(db.calls[1]?.sql).toContain("update nexus.tasks");
-    expect(db.calls[2]?.sql).toContain("update nexus.missions");
+    expect(db.calls[1]?.sql).toContain("update nexus.missions");
+    expect(db.calls[2]?.sql).toContain("update nexus.tasks");
     expect(db.calls.some((call) => call.params.includes("approval.approved"))).toBe(true);
+  });
+
+
+  it("does not update an approval task when its mission is not waiting", async () => {
+    const db = new RecordingExecutor();
+    // Simulate an inconsistent aggregate: approval exists but mission is still running.
+    (missionRow as { status: string }).status = "running";
+    const repository = new PostgresMissionRepository(db);
+    await expect(repository.decideApproval({
+      approvalId: "approval-1", userId: "user-1",
+      decision: "approved", expectedStatus: "pending"
+    })).rejects.toThrow("mission is not waiting for approval");
+    expect(db.rollbackCount).toBe(1);
+    expect(db.calls.some((call) => call.sql.includes("update nexus.tasks"))).toBe(false);
+    expect(db.calls).toHaveLength(2);
+    (missionRow as { status: string }).status = "waiting_approval";
   });
 
   it("propagates a decision-audit failure so all approval state changes can roll back", async () => {
