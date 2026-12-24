@@ -185,6 +185,43 @@ describe("NEXUS worker runtime", () => {
     expect(captured.failed).toHaveLength(0);
   });
 
+
+  it("aborts executor work and refuses finalization when heartbeat ownership is lost", async () => {
+    const shutdown = new AbortController();
+    const captured = { completed: [] as unknown[], failed: [] as unknown[], heartbeats: [] as number[] };
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const registry = new TaskExecutorRegistry().register("test.work", async (_payload, context) => {
+      markStarted();
+      await new Promise<void>((resolve) => {
+        context.signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      shutdown.abort();
+      return { shouldNotComplete: true };
+    });
+    const repository = {
+      ...makeRepository(shutdown, captured),
+      heartbeatTask: async () => {
+        throw new Error("Database connection lost during heartbeat");
+      }
+    };
+
+    const worker = runWorker({
+      ...options(shutdown, registry, captured),
+      repository,
+      heartbeatIntervalMs: 250,
+      shutdownGraceMs: 100
+    });
+    await started;
+    await worker;
+
+    expect(captured.heartbeats).toHaveLength(0);
+    expect(captured.completed).toHaveLength(0);
+    expect(captured.failed).toHaveLength(0);
+  });
+
   it("honors a zero-retry worker policy even for retryable errors", async () => {
     const shutdown = new AbortController();
     const captured = { completed: [] as unknown[], failed: [] as unknown[], heartbeats: [] as number[] };
