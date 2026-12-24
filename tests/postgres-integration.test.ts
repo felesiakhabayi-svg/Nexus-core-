@@ -328,6 +328,15 @@ const integration = describe.skipIf(!databaseUrl)("PostgreSQL adapter against re
           dependsOn: ["crash"],
           requiresApproval: false,
           maxAttempts: 2
+        },
+        {
+          key: "independent",
+          title: "Must not start after mission failure",
+          taskType: "test.independent",
+          payload: {},
+          dependsOn: [],
+          requiresApproval: false,
+          maxAttempts: 2
         }
       ]
     });
@@ -343,7 +352,9 @@ const integration = describe.skipIf(!databaseUrl)("PostgreSQL adapter against re
     expect(finalState?.tasks.find((task) => task.key === "crash")?.status).toBe("failed");
     expect(finalState?.tasks.find((task) => task.key === "crash")?.attempts).toBe(2);
     expect(finalState?.tasks.find((task) => task.key === "after-crash")?.status).toBe("pending");
+    expect(finalState?.tasks.find((task) => task.key === "independent")?.status).toBe("pending");
     expect(finalState?.mission.status).toBe("failed");
+    expect(await repository.claimNextTask({ workerId: "no-more-work", leaseDurationSeconds: 60 })).toBeNull();
     expect(finalState?.events.map((event) => event.eventType)).toContain("task.lease_expired_exhausted");
     expect(finalState?.events.map((event) => event.eventType)).toContain("mission.reconciled");
   });
