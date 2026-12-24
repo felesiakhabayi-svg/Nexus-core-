@@ -340,9 +340,9 @@ const integration = describe.skipIf(!databaseUrl)("PostgreSQL adapter against re
 
     expect(await repository.claimNextTask({ workerId: "worker-c", leaseDurationSeconds: 60 })).toBeNull();
     const finalState = await repository.getMission(aggregate.mission.id, userId);
-    expect(finalState?.tasks[0]?.status).toBe("failed");
-    expect(finalState?.tasks[0]?.attempts).toBe(2);
-    expect(finalState?.tasks[1]?.status).toBe("pending");
+    expect(finalState?.tasks.find((task) => task.key === "crash")?.status).toBe("failed");
+    expect(finalState?.tasks.find((task) => task.key === "crash")?.attempts).toBe(2);
+    expect(finalState?.tasks.find((task) => task.key === "after-crash")?.status).toBe("pending");
     expect(finalState?.mission.status).toBe("failed");
     expect(finalState?.events.map((event) => event.eventType)).toContain("task.lease_expired_exhausted");
     expect(finalState?.events.map((event) => event.eventType)).toContain("mission.reconciled");
