@@ -84,6 +84,12 @@ describe.skipIf(!databaseUrl)("PostgreSQL external action ledger", () => {
       taskId: claim.task.id, actionKey: "create-report", workerId: "worker-a",
       leaseGeneration: claim.leaseGeneration, result: { fileId: "stale-file" }
     })).rejects.toThrow("current live task lease");
+    const recovered = await missions.claimNextTask({ workerId: "worker-b", leaseDurationSeconds: 60 });
+    expect(recovered?.task.id).toBe(claim.task.id);
+    await missions.failClaimedTask({
+      taskId: claim.task.id, workerId: "worker-b", leaseGeneration: recovered!.leaseGeneration,
+      error: "Cleanup after stale lease regression test.", retryable: false, retryDelaySeconds: 0
+    });
   });
 
   it("resumes a prepared action after a crash before the provider call", async () => {
