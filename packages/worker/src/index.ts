@@ -7,6 +7,8 @@ import {
 import { isRetryableError, errorMessage, NonRetryableTaskError } from "../../core/src/errors.js";
 import type { ClaimedTask, JsonValue } from "../../db/src/types.js";
 import type { MissionRepository } from "../../db/src/repository.js";
+import type { ExternalActionStore } from "./idempotency.js";
+import { runIdempotentAction } from "./idempotency.js";
 
 export interface TaskExecutorContext {
   signal: AbortSignal;
@@ -14,6 +16,12 @@ export interface TaskExecutorContext {
   workerId: string;
   idempotencyKey: string;
   task: ClaimedTask["task"];
+  /** Durable action ledger wrapper. Provider calls must pass the supplied key through unchanged. */
+  runExternalAction<T extends JsonValue>(
+    actionKey: string,
+    payload: JsonValue,
+    execute: (input: { idempotencyKey: string }) => Promise<{ result: T; providerReference?: string }>
+  ): Promise<T>;
 }
 
 export type TaskExecutor = (
@@ -51,6 +59,8 @@ type WorkerRepository = Pick<
 export interface WorkerOptions {
   repository: WorkerRepository;
   registry: TaskExecutorRegistry;
+  /** Required for executors that call context.runExternalAction. */
+  externalActions?: ExternalActionStore;
   workerId: string;
   signal: AbortSignal;
   leaseDurationSeconds: number;
@@ -142,8 +152,6 @@ async function executeClaim(
         });
       } catch (error) {
         options.onError?.(error);
-        // Ownership is now uncertain. Stop cooperative work and never finalize
-        // with a lease whose renewal could not be confirmed.
         controller.abort(error);
         return;
       }
@@ -157,7 +165,23 @@ async function executeClaim(
       attempt: claim.task.attempts,
       workerId: claim.workerId,
       idempotencyKey: claim.idempotencyKey,
-      task: claim.task
+      task: claim.task,
+      runExternalAction: async <T extends JsonValue>(
+        actionKey: string,
+        payload: JsonValue,
+        execute: (input: { idempotencyKey: string }) => Promise<{ result: T; providerReference?: string }>
+      ): Promise<T> => {
+        if (!options.externalActions) {
+          throw new NonRetryableTaskError("This executor requires the durable external action ledger, but no action store is configured.");
+        }
+        return runIdempotentAction({
+          store: options.externalActions,
+          context: { taskId: claim.task.id, workerId: claim.workerId, leaseGeneration: claim.leaseGeneration },
+          actionKey,
+          payload,
+          execute
+        });
+      }
     });
     if (controller.signal.aborted) return;
     await options.repository.completeClaimedTask({
@@ -194,11 +218,8 @@ async function executeClaim(
 
 /**
  * Runs a provider-neutral, at-least-once worker process.
- *
- * Executors must honor AbortSignal and use context.idempotencyKey for external
- * side effects. The worker never retries unknown errors by default: only
- * RetryableTaskError is retried. A lost lease or shutdown leaves the task for
- * lease-expiry recovery rather than risking a stale completion.
+ * External effects should use context.runExternalAction and pass its stable
+ * provider key to the provider. Ambiguous outcomes are parked, never replayed.
  */
 export async function runWorker(options: WorkerOptions): Promise<void> {
   const settings = validateOptions(options);
@@ -227,29 +248,21 @@ export async function runWorker(options: WorkerOptions): Promise<void> {
           runningControllers.delete(taskController);
           active.delete(promise);
         });
-      // Keep this controller so shutdown can cancel active executors after
-      // the configured grace period.
       active.add(promise);
     }
 
     if (options.signal.aborted) break;
     if (active.size >= settings.maxConcurrency) {
-      // Wake promptly when shutdown is requested, even if every executor is still running.
       await Promise.race([...active, delay(settings.pollIntervalMs, options.signal)]);
     } else {
       await delay(settings.pollIntervalMs, options.signal);
     }
   }
 
-  // Stop claiming first. Give active work a bounded grace period, then signal
-  // cancellation. Executors that ignore AbortSignal may still finish externally;
-  // lease fencing prevents them from committing stale task state.
   if (active.size > 0 && settings.shutdownGraceMs > 0) {
     await Promise.race([Promise.allSettled(active), delay(settings.shutdownGraceMs)]);
   }
   for (const controller of runningControllers) controller.abort(options.signal.reason);
-  // Do not let a non-cooperative executor keep the worker shutdown promise open
-  // forever. Its lease will expire and another worker can safely recover it.
   if (active.size > 0) {
     await Promise.race([Promise.allSettled(active), delay(settings.shutdownGraceMs)]);
   }
