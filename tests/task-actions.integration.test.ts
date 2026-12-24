@@ -105,6 +105,7 @@ describe.skipIf(!databaseUrl)("PostgreSQL external action ledger", () => {
       reason: "Provider lookup confirmed the original create request succeeded."
     });
     expect(resolved.status).toBe("succeeded");
+    await pool.query("update nexus.tasks set lease_expires_at=now()-interval '1 second' where id=$1", [claim.task.id]);
     const resumed = await missions.claimNextTask({ workerId: "worker-c", leaseDurationSeconds: 60 });
     expect(resumed?.task.id).toBe(claim.task.id);
     expect(resumed?.task.attempts).toBe(3);
