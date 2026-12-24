@@ -14,7 +14,7 @@ export interface ExternalActionStore {
   }): Promise<TaskActionRecord>;
   begin(input: ExternalActionContext & { actionKey: string }): Promise<TaskActionRecord>;
   succeed(input: {
-    taskId: string; actionKey: string; leaseGeneration: number;
+    taskId: string; actionKey: string; workerId: string; leaseGeneration: number;
     result: JsonValue; providerReference?: string;
   }): Promise<TaskActionRecord>;
   markUnknown(input: {
@@ -50,6 +50,7 @@ export async function runIdempotentAction<T extends JsonValue>(input: {
   context: ExternalActionContext;
   actionKey: string;
   payload: JsonValue;
+  signal?: AbortSignal;
   execute: (input: { idempotencyKey: string }) => Promise<{
     result: T;
     providerReference?: string;
@@ -72,10 +73,12 @@ export async function runIdempotentAction<T extends JsonValue>(input: {
 
   await input.store.begin({ ...input.context, actionKey: input.actionKey });
   try {
+    if (input.signal?.aborted) throw input.signal.reason ?? new Error("Worker lease was lost before provider execution.");
     const response = await input.execute({ idempotencyKey: providerIdempotencyKey });
     await input.store.succeed({
       taskId: input.context.taskId,
       actionKey: input.actionKey,
+      workerId: input.context.workerId,
       leaseGeneration: input.context.leaseGeneration,
       result: response.result,
       ...(response.providerReference === undefined ? {} : { providerReference: response.providerReference })
