@@ -177,6 +177,13 @@ export class PostgresMissionRepository implements MissionRepository{
  async decideApproval(i:{approvalId:string;userId:string;decision:"approved"|"rejected";reason?:string;expectedStatus:"pending"}):Promise<ApprovalRecord>{
   return this.db.transaction(async tx=>{
    const r=one((await tx.query<A>(`update nexus.approvals set status=$3,decision_reason=$4,approved_by=$2,decided_at=now() where id=$1 and user_id=$2 and status=$5 and (expires_at is null or expires_at>now()) returning ${AC}`,[i.approvalId,i.userId,i.decision,i.reason??null,i.expectedStatus])).rows,"Approval decision conflict: not pending, expired, or not owned");
+   // A decision only resumes the exact task that was waiting for this approval.
+   // Rejected work is terminal and can never be claimed by a worker.
+   const nextTaskStatus = i.decision === "approved" ? "pending" : "failed";
+   const task = one((await tx.query<T>(`update nexus.tasks set status=$2,error=$3,available_at=now(),completed_at=case when $2='failed' then now() else null end,updated_at=now() where id=$1 and status='waiting_approval' returning ${TC}`,[r.task_id,nextTaskStatus,i.decision === "rejected" ? (i.reason ?? "Approval rejected.") : null])).rows,"Approval decision conflict: task is not waiting for approval");
+   const mission = (await tx.query<M>(`update nexus.missions set status=$2,version=version+1,updated_at=now() where id=$1 and status='waiting_approval' returning ${MC}`,[r.mission_id,i.decision === "approved" ? "running" : "failed"])).rows[0];
+   if (mission) await tx.query(`insert into nexus.mission_events (mission_id,event_type,payload) values ($1,'mission.status_changed',$2)`,[r.mission_id,{status:mission.status,version:Number(mission.version)}]);
+   await tx.query(`insert into nexus.mission_events (mission_id,task_id,event_type,payload) values ($1,$2,'task.status_changed',$3)`,[r.mission_id,task.id,{status:task.status,approvalId:r.id}]);
    await tx.query(`insert into nexus.mission_events (mission_id,task_id,event_type,payload) values ($1,$2,$3,$4)`,[r.mission_id,r.task_id,`approval.${i.decision}`,{approvalId:r.id,reason:i.reason??null}]);
    return mapA(r);
   });
