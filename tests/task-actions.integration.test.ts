@@ -68,11 +68,22 @@ describe.skipIf(!databaseUrl)("PostgreSQL external action ledger", () => {
     expect(prepared.status).toBe("prepared");
     const executing = await actions.begin({ taskId: claim.task.id, actionKey: "create-report", workerId: "worker-a", leaseGeneration: claim.leaseGeneration });
     expect(executing.status).toBe("executing");
-    const succeeded = await actions.succeed({ taskId: claim.task.id, actionKey: "create-report", leaseGeneration: claim.leaseGeneration, result: { fileId: "file-1" }, providerReference: "file-1" });
+    const succeeded = await actions.succeed({ taskId: claim.task.id, actionKey: "create-report", workerId: "worker-a", leaseGeneration: claim.leaseGeneration, result: { fileId: "file-1" }, providerReference: "file-1" });
     expect(succeeded.status).toBe("succeeded");
     const replay = await actions.prepare(input(claim.task.id, claim.leaseGeneration));
     expect(replay.status).toBe("succeeded");
     expect(replay.result).toEqual({ fileId: "file-1" });
+  });
+
+  it("rejects a success receipt from an expired worker lease", async () => {
+    const { claim } = await claimedTask("stale-success");
+    await actions.prepare(input(claim.task.id, claim.leaseGeneration));
+    await actions.begin({ taskId: claim.task.id, actionKey: "create-report", workerId: "worker-a", leaseGeneration: claim.leaseGeneration });
+    await pool.query("update nexus.tasks set lease_expires_at=now()-interval '1 second' where id=$1", [claim.task.id]);
+    await expect(actions.succeed({
+      taskId: claim.task.id, actionKey: "create-report", workerId: "worker-a",
+      leaseGeneration: claim.leaseGeneration, result: { fileId: "stale-file" }
+    })).rejects.toThrow("current live task lease");
   });
 
   it("resumes a prepared action after a crash before the provider call", async () => {
