@@ -179,6 +179,7 @@ async function executeClaim(
           context: { taskId: claim.task.id, workerId: claim.workerId, leaseGeneration: claim.leaseGeneration },
           actionKey,
           payload,
+          signal: controller.signal,
           execute
         });
       }
