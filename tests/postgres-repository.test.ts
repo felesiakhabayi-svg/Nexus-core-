@@ -20,6 +20,21 @@ const approvalRow = {
   created_at: "2026-12-22T10:00:00.000Z"
 };
 
+const taskRow = {
+  id: "task-1", mission_id: "mission-1", task_key: "task-1", title: "Task",
+  task_type: "test", payload: {}, depends_on: [], requires_approval: true,
+  status: "waiting_approval", attempts: 0, max_attempts: 3, output: null,
+  error: null, available_at: "2026-12-22T10:00:00.000Z",
+  created_at: "2026-12-22T10:00:00.000Z", updated_at: "2026-12-22T10:00:00.000Z",
+  lease_owner: null, lease_expires_at: null, heartbeat_at: null, lease_generation: 0
+};
+
+const missionRow = {
+  id: "mission-1", user_id: "user-1", goal: "Test approval",
+  status: "running", version: 2, metadata: {},
+  created_at: "2026-12-22T10:00:00.000Z", updated_at: "2026-12-22T10:01:00.000Z"
+};
+
 class RecordingExecutor implements TransactionalSqlExecutor {
   readonly calls: Array<{ sql: string; params: readonly unknown[]; inTransaction: boolean }> = [];
   transactionCount = 0;
@@ -46,7 +61,7 @@ class RecordingExecutor implements TransactionalSqlExecutor {
 
   private async record<Row>(sql: string, params: readonly unknown[], inTransaction: boolean): Promise<SqlResult<Row>> {
     this.calls.push({ sql, params, inTransaction });
-    if (this.failOnEventType && (sql.includes(this.failOnEventType) || params[2] === this.failOnEventType)) {
+    if (this.failOnEventType && (sql.includes(this.failOnEventType) || params.includes(this.failOnEventType))) {
       throw new Error("simulated event insert failure");
     }
     if (sql.includes("insert into nexus.approvals")) {
@@ -62,6 +77,12 @@ class RecordingExecutor implements TransactionalSqlExecutor {
           decided_at: "2026-12-22T10:01:00.000Z"
         } as Row]
       };
+    }
+    if (sql.includes("update nexus.tasks")) {
+      return { rows: [{ ...taskRow, status: params[1], error: params[2] } as Row] };
+    }
+    if (sql.includes("update nexus.missions")) {
+      return { rows: [{ ...missionRow, status: params[1] } as Row] };
     }
     return { rows: [] };
   }
@@ -96,7 +117,7 @@ describe("PostgresMissionRepository transaction boundaries", () => {
     expect(db.calls.every((call) => call.inTransaction)).toBe(true);
   });
 
-  it("writes an approval decision and its audit event in one transaction", async () => {
+  it("writes an approval decision and all state changes in one transaction", async () => {
     const db = new RecordingExecutor();
     const repository = new PostgresMissionRepository(db);
     const approval = await repository.decideApproval({
@@ -106,13 +127,15 @@ describe("PostgresMissionRepository transaction boundaries", () => {
     expect(approval.status).toBe("approved");
     expect(approval.approvedBy).toBe("user-1");
     expect(db.transactionCount).toBe(1);
-    expect(db.calls).toHaveLength(2);
+    expect(db.calls).toHaveLength(6);
     expect(db.calls.every((call) => call.inTransaction)).toBe(true);
     expect(db.calls[0]?.sql).toContain("update nexus.approvals");
-    expect(db.calls[1]?.params[2]).toBe("approval.approved");
+    expect(db.calls[1]?.sql).toContain("update nexus.tasks");
+    expect(db.calls[2]?.sql).toContain("update nexus.missions");
+    expect(db.calls.some((call) => call.params.includes("approval.approved"))).toBe(true);
   });
 
-  it("propagates a decision-audit failure so the approval update can roll back", async () => {
+  it("propagates a decision-audit failure so all approval state changes can roll back", async () => {
     const db = new RecordingExecutor();
     db.failOnEventType = "approval.rejected";
     const repository = new PostgresMissionRepository(db);
