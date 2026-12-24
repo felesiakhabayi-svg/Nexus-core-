@@ -27,7 +27,30 @@ export class TaskLeaseLostError extends Error{
  constructor(){super("Task lease lost: worker no longer owns the current unexpired lease");this.name="TaskLeaseLostError"}
 }
 
-/** PostgreSQL implementation. Inject a trusted server-side parameterized SQL client. */
+
+async function reconcileMission(tx:SqlConnection,missionId:string):Promise<void>{
+ const r=await tx.query<{id:string;status:PersistedMission["status"];version:number|string}>(`with derived as (
+  select case
+   when exists(select 1 from nexus.tasks where mission_id=$1 and status='failed')
+    and not exists(select 1 from nexus.tasks where mission_id=$1 and status='running')
+    then 'failed'
+   when exists(select 1 from nexus.tasks where mission_id=$1)
+    and not exists(select 1 from nexus.tasks where mission_id=$1 and status<>'completed')
+    then 'completed'
+   else null
+  end as status
+ )
+ update nexus.missions m
+ set status=derived.status,version=m.version+1,updated_at=now()
+ from derived
+ where m.id=$1 and derived.status is not null
+  and m.status not in ('completed','failed','cancelled')
+ returning m.id,m.status,m.version`,[missionId]);
+ const mission=r.rows[0];
+ if(mission)await tx.query(`insert into nexus.mission_events (mission_id,event_type,payload)
+  values ($1,'mission.reconciled',$2)`,[mission.id,{status:mission.status,version:Number(mission.version)}]);
+}
+\n/** PostgreSQL implementation. Inject a trusted server-side parameterized SQL client. */
 export class PostgresMissionRepository implements MissionRepository{
  constructor(private readonly db:TransactionalSqlExecutor){}
  async createMission(i:CreateMissionInput):Promise<MissionAggregate>{
@@ -73,7 +96,7 @@ export class PostgresMissionRepository implements MissionRepository{
   validateLeaseInput(i.workerId,i.leaseDurationSeconds);
   return this.db.transaction(async tx=>{
    // An expired final attempt is terminal; record it before looking for new work.
-   await tx.query(`with expired as (
+   const expired=await tx.query<{mission_id:string}>(`with expired as (
     update nexus.tasks
     set status='failed',error=coalesce(error,'Worker lease expired after retry budget was exhausted.'),
         lease_owner=null,lease_expires_at=null,heartbeat_at=null,completed_at=now(),updated_at=now()
@@ -83,7 +106,8 @@ export class PostgresMissionRepository implements MissionRepository{
    insert into nexus.mission_events (mission_id,task_id,event_type,payload)
    select mission_id,id,'task.lease_expired_exhausted',
           jsonb_build_object('attempts',attempts)
-   from expired`);
+   from expired returning mission_id`);
+   for(const row of expired.rows)await reconcileMission(tx,row.mission_id);
    const r=(await tx.query<T>(`with candidate as (
     select t.id
     from nexus.tasks t
@@ -142,6 +166,7 @@ export class PostgresMissionRepository implements MissionRepository{
     returning ${TC}`,[i.taskId,i.workerId,i.leaseGeneration,JSON.stringify(i.output)])).rows[0];
    if(!r)throw new TaskLeaseLostError();
    await tx.query(`insert into nexus.mission_events (mission_id,task_id,event_type,payload) values ($1,$2,'task.completed',$3)`,[r.mission_id,r.id,{workerId:i.workerId,leaseGeneration:i.leaseGeneration,attempts:r.attempts}]);
+   await reconcileMission(tx,r.mission_id);
    return mapT(r);
   });
  }
@@ -163,6 +188,7 @@ export class PostgresMissionRepository implements MissionRepository{
    if(!r)throw new TaskLeaseLostError();
    const event=r.status==="retry_wait"?"task.retry_scheduled":"task.failed";
    await tx.query(`insert into nexus.mission_events (mission_id,task_id,event_type,payload) values ($1,$2,$3,$4)`,[r.mission_id,r.id,event,{workerId:i.workerId,leaseGeneration:i.leaseGeneration,attempts:r.attempts,error:i.error,availableAt:iso(r.available_at)}]);
+   await reconcileMission(tx,r.mission_id);
    return mapT(r);
   });
  }
