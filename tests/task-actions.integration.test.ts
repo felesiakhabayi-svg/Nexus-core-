@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { Pool, type PoolClient } from "pg";
 import { PostgresMissionRepository, PostgresTaskActionRepository, type SqlConnection, type SqlResult, type TransactionalSqlExecutor } from "../packages/db/src/index.js";
 
@@ -40,6 +40,8 @@ describe.skipIf(!databaseUrl)("PostgreSQL external action ledger", () => {
 
   beforeAll(async () => {
     await pool.query("insert into auth.users (id) values ($1) on conflict (id) do nothing", [userId]);
+  });
+  beforeEach(async () => {
     await pool.query("delete from nexus.missions");
   });
   afterAll(async () => {
