@@ -157,6 +157,34 @@ describe("NEXUS worker runtime", () => {
       error: "No trusted executor is registered for task type 'test.work'."
     });
   }); 
+  it("returns after bounded shutdown when an executor ignores AbortSignal", async () => {
+    const shutdown = new AbortController();
+    const captured = { completed: [] as unknown[], failed: [] as unknown[], heartbeats: [] as number[] };
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const registry = new TaskExecutorRegistry().register("test.work", async () => {
+      markStarted();
+      return await new Promise<never>(() => {});
+    });
+
+    const worker = runWorker({
+      ...options(shutdown, registry, captured),
+      shutdownGraceMs: 50
+    });
+    await started;
+    shutdown.abort();
+
+    const stopped = await Promise.race([
+      worker.then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 500))
+    ]);
+    expect(stopped).toBe(true);
+    expect(captured.completed).toHaveLength(0);
+    expect(captured.failed).toHaveLength(0);
+  });
+
   it("honors a zero-retry worker policy even for retryable errors", async () => {
     const shutdown = new AbortController();
     const captured = { completed: [] as unknown[], failed: [] as unknown[], heartbeats: [] as number[] };
