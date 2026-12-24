@@ -123,6 +123,53 @@ const integration = describe.skipIf(!databaseUrl)("PostgreSQL adapter against re
     expect(await repository.getMission(aggregate.mission.id, "ffffffff-ffff-4fff-8fff-ffffffffffff")).toBeNull();
   });
 
+  it("terminates rejected approval work and never makes it claimable", async () => {
+    const aggregate = await repository.createMission({
+      userId,
+      goal: "Verify rejected approval cannot execute",
+      tasks: [{
+        key: "restricted",
+        title: "Approval-gated task",
+        taskType: "test.restricted",
+        payload: { action: "sensitive-change" },
+        dependsOn: [],
+        requiresApproval: true,
+        maxAttempts: 2
+      }]
+    });
+    const task = aggregate.tasks[0]!;
+    await repository.transitionMission({
+      missionId: aggregate.mission.id,
+      expectedVersion: aggregate.mission.version,
+      status: "waiting_approval"
+    });
+    await repository.transitionTask({
+      taskId: task.id,
+      expectedStatus: "pending",
+      status: "waiting_approval"
+    });
+    const approval = await repository.createApproval({
+      missionId: aggregate.mission.id,
+      taskId: task.id,
+      userId,
+      requestedPayloadHash: "b".repeat(64)
+    });
+    const rejected = await repository.decideApproval({
+      approvalId: approval.id,
+      userId,
+      decision: "rejected",
+      reason: "User declined the action",
+      expectedStatus: "pending"
+    });
+
+    expect(rejected.status).toBe("rejected");
+    const finalState = await repository.getMission(aggregate.mission.id, userId);
+    expect(finalState?.mission.status).toBe("failed");
+    expect(finalState?.tasks[0]?.status).toBe("failed");
+    expect(finalState?.tasks[0]?.error).toBe("User declined the action");
+    expect(await repository.claimNextTask({ workerId: "rejected-worker", leaseDurationSeconds: 60 })).toBeNull();
+  });
+
   it("rejects stale mission versions and duplicate task transitions", async () => {
     const aggregate = await repository.createMission({
       userId,
