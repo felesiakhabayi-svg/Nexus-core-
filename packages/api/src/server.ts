@@ -7,7 +7,7 @@ export interface AuthenticatedPrincipal {
 }
 
 export interface NexusApiOptions {
-  repository: Pick<MissionRepository, "createMission" | "getMission" | "requestApproval" | "decideApproval">;
+  repository: Pick<MissionRepository, "createMission" | "getMission" | "requestApproval" | "decideApproval" | "cancelMission">;
   /** Must validate the bearer token with a trusted identity provider. */
   authenticate(request: IncomingMessage): Promise<AuthenticatedPrincipal | null>;
   /** Optional dependency check for readiness; never expose its error to clients. */
@@ -169,6 +169,13 @@ export function createNexusApiServer(options: NexusApiOptions): Server {
         if (!isRecord(body) || !["approved", "rejected"].includes(String(body.decision)) || Object.keys(body).some(key => !["decision", "reason"].includes(key)) || (body.reason !== undefined && typeof body.reason !== "string")) throw new TypeError("Decision must be approved or rejected and may include a reason.");
         const approval = await options.repository.decideApproval({ approvalId: approvalDecision[1]!, userId: principal.userId, decision: body.decision as "approved" | "rejected", expectedStatus: "pending", ...(typeof body.reason === "string" ? { reason: body.reason } : {}) });
         send(response, 200, approval);
+        return;
+      }
+
+      const cancellation = request.method === "DELETE" ? /^\/v1\/missions\/([0-9a-fA-F-]{36})$/.exec(url.pathname) : null;
+      if (cancellation) {
+        const mission = await options.repository.cancelMission({ missionId: cancellation[1]!, userId: principal.userId });
+        send(response, 200, { mission });
         return;
       }
 
