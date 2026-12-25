@@ -65,3 +65,23 @@ The worker now also checks cancellation immediately before making the provider r
 ## Dependency security
 
 CI runs `npm audit --audit-level=moderate`. Vitest was upgraded from the vulnerable 2.x line to the patched 4.1.12 release. The audit must pass before typechecking and tests can pass. The repository still needs a committed lockfile for fully reproducible dependency resolution; CI currently generates the dependency tree during installation.
+
+
+## Authenticated mission API
+
+The first API boundary is implemented in `packages/api/src` using Node's built-in HTTP server. It currently provides:
+
+- `GET /healthz`: process liveness.
+- `GET /readyz`: readiness hook for a database/dependency check.
+- `POST /v1/missions`: create a durable mission from a validated, dependency-aware task definition.
+- `GET /v1/missions/:id`: retrieve a mission only through the authenticated owner's repository scope.
+
+Security properties:
+- Authentication is injected through a required `authenticate` adapter. It must validate bearer tokens against a trusted identity provider; the API does not trust user IDs from request bodies.
+- Mission ownership is derived exclusively from the authenticated principal.
+- Request bodies are size-limited (64 KiB by default; configurable up to 1 MiB).
+- Task keys, task types, dependencies, JSON payloads and cycles are validated before persistence.
+- Unknown fields are rejected; internal errors are not returned to clients.
+- Responses use no-store and basic content-sniffing/frame protections.
+
+This is an API boundary, not a deployed service. A production Supabase Auth adapter, network/TLS termination, rate limiting, database connection lifecycle, observability and deployment configuration are still required. No credentials or hosted infrastructure are configured by this change.
