@@ -78,6 +78,7 @@ jobs:
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261222220000_nexus_durable_missions.sql
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261223010000_nexus_worker_leases.sql
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261224010000_nexus_task_actions.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261225010000_nexus_approval_payload_binding.sql
 
       - name: Run real PostgreSQL adapter tests
         run: |
