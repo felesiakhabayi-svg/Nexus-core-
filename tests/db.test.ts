@@ -31,6 +31,18 @@ describe("NEXUS database contracts", () => {
     expect(() => validateMissionInput(validMission)).not.toThrow();
   });
 
+  it("rejects missions with no tasks because they cannot reach a terminal state", () => {
+    const invalid = structuredClone(validMission);
+    invalid.tasks = [];
+    expect(() => validateMissionInput(invalid)).toThrow("between 1 and 100 tasks");
+  });
+
+  it("rejects oversized mission goals", () => {
+    const invalid = structuredClone(validMission);
+    invalid.goal = "x".repeat(8001);
+    expect(() => validateMissionInput(invalid)).toThrow("8000 characters");
+  });
+
   it("rejects unknown task dependencies", () => {
     const invalid = structuredClone(validMission);
     invalid.tasks[1]!.dependsOn = ["missing"];
