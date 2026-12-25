@@ -68,7 +68,8 @@ function parseMissionBody(value: unknown, userId: string): CreateMissionInput {
       if (typeof item[field] !== "string") throw new TypeError(`tasks[${index}].${field} must be a string.`);
     }
     if (!isRecord(item.payload ?? {})) throw new TypeError(`tasks[${index}].payload must be an object.`);
-    if (!Array.isArray(item.dependsOn ?? []) || !(item.dependsOn ?? []).every(x => typeof x === "string")) {
+    const dependsOn = item.dependsOn ?? [];
+    if (!Array.isArray(dependsOn) || !dependsOn.every((dependency: unknown) => typeof dependency === "string")) {
       throw new TypeError(`tasks[${index}].dependsOn must be an array of strings.`);
     }
     if (typeof (item.requiresApproval ?? false) !== "boolean") {
@@ -86,7 +87,7 @@ function parseMissionBody(value: unknown, userId: string): CreateMissionInput {
       title: item.title as string,
       taskType: item.taskType as string,
       payload: (item.payload ?? {}) as Record<string, JsonValue>,
-      dependsOn: (item.dependsOn ?? []) as string[],
+      dependsOn: dependsOn as string[],
       requiresApproval: (item.requiresApproval ?? false) as boolean,
       maxAttempts: (item.maxAttempts ?? 3) as number
     };
