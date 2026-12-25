@@ -65,6 +65,27 @@ export class PostgresMissionRepository implements MissionRepository{
    return{mission:mapM(m),tasks,events:[mapE(e)],approvals:[]};
   });
  }
+ async cancelMission(i:{missionId:string;userId:string}):Promise<PersistedMission>{
+  return this.db.transaction(async tx=>{
+   const mission=one((await tx.query<M>(`update nexus.missions
+    set status='cancelled',version=version+1,updated_at=now()
+    where id=$1 and user_id=$2 and status not in ('completed','failed','cancelled')
+    returning ${MC}`,[i.missionId,i.userId])).rows,"Mission cancellation conflict: not found, not owned, or already terminal");
+   const tasks=await tx.query<T>(`update nexus.tasks
+    set status='cancelled',error=coalesce(error,'Mission cancelled by owner.'),
+        lease_owner=null,lease_expires_at=null,heartbeat_at=null,
+        completed_at=now(),updated_at=now()
+    where mission_id=$1 and status in ('pending','running','retry_wait','waiting_approval')
+    returning ${TC}`,[i.missionId]);
+   await tx.query(`insert into nexus.mission_events (mission_id,event_type,payload)
+    values ($1,'mission.cancelled',$2)`,[i.missionId,{userId:i.userId,version:Number(mission.version),cancelledTaskCount:tasks.rows.length}]);
+   for(const task of tasks.rows){
+    await tx.query(`insert into nexus.mission_events (mission_id,task_id,event_type,payload)
+     values ($1,$2,'task.cancelled',$3)`,[i.missionId,task.id,{reason:"mission_cancelled"}]);
+   }
+   return mapM(mission);
+  });
+ }
  async getMission(missionId:string,userId:string):Promise<MissionAggregate|null>{
   return this.db.transaction(async tx=>{
    const m=(await tx.query<M>(`select ${MC} from nexus.missions where id=$1 and user_id=$2`,[missionId,userId])).rows[0];if(!m)return null;
