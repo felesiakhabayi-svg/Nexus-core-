@@ -147,11 +147,18 @@ export function assertJsonValue(value: unknown, path = "$", seen = new WeakSet<o
 export function validateMissionInput(input: CreateMissionInput): void {
   if (!input.userId.trim()) throw new TypeError("userId is required.");
   if (!input.goal.trim()) throw new TypeError("goal is required.");
+  if (input.goal.length > 8_000) throw new TypeError("goal must be at most 8000 characters.");
+  if (input.tasks.length < 1 || input.tasks.length > 100) {
+    throw new TypeError("A mission must contain between 1 and 100 tasks.");
+  }
   const keys = new Set(input.tasks.map((task) => task.key));
   if (keys.size !== input.tasks.length) throw new TypeError("Task keys must be unique within a mission.");
   for (const task of input.tasks) {
     if (!task.key.trim() || !task.title.trim() || !task.taskType.trim()) {
       throw new TypeError("Every task requires a key, title, and taskType.");
+    }
+    if (task.key.length > 128 || task.title.length > 256 || task.taskType.length > 128) {
+      throw new TypeError(`Task '${task.key}' exceeds a field length limit.`);
     }
     if (!Number.isInteger(task.maxAttempts) || task.maxAttempts < 1) {
       throw new TypeError(`Task '${task.key}' maxAttempts must be a positive integer.`);
