@@ -7,6 +7,7 @@ const userId = "11111111-1111-4111-8111-111111111111";
 const otherUserId = "22222222-2222-4222-8222-222222222222";
 const created: CreateMissionInput[] = [];
 const approvalRequests: { missionId: string; taskId: string; userId: string; expiresAt?: string }[] = [];
+const cancellations: { missionId: string; userId: string }[] = [];
 const approvalDecisions: { approvalId: string; userId: string; decision: "approved" | "rejected"; reason?: string; expectedStatus: "pending" }[] = [];
 function aggregateMissionId(): string { return "33333333-3333-4333-8333-333333333333"; }
 const approvalFixture: ApprovalRecord = { id: "66666666-6666-4666-8666-666666666666", missionId: aggregateMissionId(), taskId: "55555555-5555-4555-8555-555555555555", userId, requestedPayloadHash: "a".repeat(64), status: "pending", createdAt: "2026-12-25T00:00:00.000Z" };
@@ -31,7 +32,8 @@ async function start(options: { authenticated?: boolean; ready?: boolean; maxBod
       },
       getMission: async (missionId, ownerId) => missionId === aggregate.mission.id && ownerId === userId ? aggregate : null,
       requestApproval: async input => { approvalRequests.push(input); return { ...approvalFixture, missionId: input.missionId, taskId: input.taskId, userId: input.userId }; },
-      decideApproval: async input => { approvalDecisions.push(input); return { ...approvalFixture, status: input.decision, userId: input.userId }; }
+      decideApproval: async input => { approvalDecisions.push(input); return { ...approvalFixture, status: input.decision, userId: input.userId }; },
+      cancelMission: async input => { cancellations.push(input); return { ...aggregate.mission, status: "cancelled" }; }
     },
     authenticate: async request => {
       if (options.authenticated === false || request.headers.authorization !== "Bearer valid-test-token") return null;
@@ -60,6 +62,7 @@ afterEach(async () => {
   created.length = 0;
   approvalRequests.length = 0;
   approvalDecisions.length = 0;
+  cancellations.length = 0;
   await stop();
 });
 
@@ -187,6 +190,14 @@ describe("NEXUS authenticated mission API", () => {
     });
     expect(response.status).toBe(400);
     expect(approvalDecisions).toHaveLength(0);
+  });
+
+  it("cancels a mission only for the authenticated owner", async () => {
+    await start();
+    const response = await fetch(baseUrl + "/v1/missions/33333333-3333-4333-8333-333333333333", { method: "DELETE", headers });
+    expect(response.status).toBe(200);
+    expect(cancellations).toEqual([{ missionId: "33333333-3333-4333-8333-333333333333", userId }]);
+    expect((await response.json() as { mission: { status: string } }).mission.status).toBe("cancelled");
   });
 
   it("rejects unsupported HTTP routes", async () => {
