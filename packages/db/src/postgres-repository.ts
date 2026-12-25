@@ -211,6 +211,26 @@ export class PostgresMissionRepository implements MissionRepository{
    return mapT(r);
   });
  }
+ async requestApproval(i:{missionId:string;taskId:string;userId:string;expiresAt?:string}):Promise<ApprovalRecord>{
+  return this.db.transaction(async tx=>{
+   const target=one((await tx.query<{task_id:string;mission_id:string;user_id:string;requires_approval:boolean;task_status:PersistedTask["status"];mission_status:PersistedMission["status"];payload_hash:string|null}>(`select t.id as task_id,t.mission_id,m.user_id,t.requires_approval,t.status as task_status,m.status as mission_status,t.payload_hash
+    from nexus.tasks t join nexus.missions m on m.id=t.mission_id
+    where t.id=$2 and t.mission_id=$1 and m.user_id=$3
+    for update of t,m`,[i.missionId,i.taskId,i.userId])).rows,"Approval request rejected: task, mission, and owner must match");
+   if(!target.requires_approval||target.task_status!=="pending"||!["pending","running"].includes(target.mission_status)||!target.payload_hash)
+    throw new Error("Approval request rejected: task is not eligible for approval");
+   const task=one((await tx.query<T>(`update nexus.tasks set status='waiting_approval',updated_at=now()
+    where id=$1 and status='pending' returning ${TC}`,[i.taskId])).rows,"Approval request conflict: task is no longer pending");
+   const mission=one((await tx.query<M>(`update nexus.missions set status='waiting_approval',version=version+1,updated_at=now()
+    where id=$1 and status in ('pending','running') returning ${MC}`,[i.missionId])).rows,"Approval request conflict: mission cannot pause");
+   const approval=one((await tx.query<A>(`insert into nexus.approvals (mission_id,task_id,user_id,requested_payload_hash,expires_at)
+    values ($1,$2,$3,$4,$5) returning ${AC}`,[i.missionId,i.taskId,i.userId,target.payload_hash,i.expiresAt??null])).rows,"Approval request insert returned no row");
+   await tx.query(`insert into nexus.mission_events (mission_id,event_type,payload) values ($1,'mission.status_changed',$2)`,[i.missionId,{status:mission.status,version:Number(mission.version)}]);
+   await tx.query(`insert into nexus.mission_events (mission_id,task_id,event_type,payload) values ($1,$2,'task.status_changed',$3)`,[i.missionId,task.id,{status:task.status}]);
+   await tx.query(`insert into nexus.mission_events (mission_id,task_id,event_type,payload) values ($1,$2,'approval.requested',$3)`,[i.missionId,i.taskId,{approvalId:approval.id,requestedPayloadHash:target.payload_hash,expiresAt:i.expiresAt??null}]);
+   return mapA(approval);
+  });
+ }
  async createApproval(i:{missionId:string;taskId:string;userId:string;requestedPayloadHash:string;expiresAt?:string}):Promise<ApprovalRecord>{
   if(!/^[a-f0-9]{64}$/.test(i.requestedPayloadHash))throw new TypeError("requestedPayloadHash must be a lowercase SHA-256 digest");
   return this.db.transaction(async tx=>{
