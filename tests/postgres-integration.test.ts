@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Pool, type PoolClient } from "pg";
 import {
   PostgresMissionRepository,
+  hashJsonPayload,
   type SqlConnection,
   type SqlResult,
   type TransactionalSqlExecutor
@@ -98,8 +99,9 @@ const integration = describe.skipIf(!databaseUrl)("PostgreSQL adapter against re
       missionId: aggregate.mission.id,
       taskId: task.id,
       userId,
-      requestedPayloadHash: "a".repeat(64)
+      requestedPayloadHash: hashJsonPayload(task.payload)
     });
+    await expect(repository.createApproval({ missionId: aggregate.mission.id, taskId: task.id, userId, requestedPayloadHash: "f".repeat(64) })).rejects.toThrow("task, mission, and owner must match");
     expect(approval.status).toBe("pending");
 
     const decided = await repository.decideApproval({
@@ -154,7 +156,7 @@ const integration = describe.skipIf(!databaseUrl)("PostgreSQL adapter against re
       missionId: aggregate.mission.id,
       taskId: task.id,
       userId,
-      requestedPayloadHash: "b".repeat(64)
+      requestedPayloadHash: hashJsonPayload(task.payload)
     });
     const rejected = await repository.decideApproval({
       approvalId: approval.id,
@@ -196,7 +198,7 @@ const integration = describe.skipIf(!databaseUrl)("PostgreSQL adapter against re
       missionId: aggregate.mission.id,
       taskId: task.id,
       userId,
-      requestedPayloadHash: "c".repeat(64)
+      requestedPayloadHash: hashJsonPayload(task.payload)
     });
 
     await expect(repository.decideApproval({
