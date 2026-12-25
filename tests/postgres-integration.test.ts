@@ -163,6 +163,25 @@ const integration = describe.skipIf(!databaseUrl)("PostgreSQL adapter against re
     expect(await repository.claimNextTask({ workerId: "rejected-worker", leaseDurationSeconds: 60 })).toBeNull();
   });
 
+  it("cancels pending and running tasks atomically and fences off the worker lease", async () => {
+    const aggregate = await repository.createMission({
+      userId, goal: "Verify safe mission cancellation",
+      tasks: [
+        { key: "active", title: "Active task", taskType: "test.active", payload: {}, dependsOn: [], requiresApproval: false, maxAttempts: 3 },
+        { key: "queued", title: "Queued task", taskType: "test.queued", payload: {}, dependsOn: [], requiresApproval: false, maxAttempts: 3 }
+      ]
+    });
+    const claimed = await repository.claimNextTask({ workerId: "cancel-test-worker", leaseDurationSeconds: 60 });
+    expect(claimed).not.toBeNull();
+    const cancelled = await repository.cancelMission({ missionId: aggregate.mission.id, userId });
+    expect(cancelled.status).toBe("cancelled");
+    const finalState = await repository.getMission(aggregate.mission.id, userId);
+    expect(finalState?.tasks.map(task => task.status)).toEqual(["cancelled", "cancelled"]);
+    expect(finalState?.events.map(event => event.eventType)).toContain("mission.cancelled");
+    expect(await repository.claimNextTask({ workerId: "after-cancel-worker", leaseDurationSeconds: 60 })).toBeNull();
+    await expect(repository.heartbeatTask({ taskId: claimed!.task.id, workerId: claimed!.workerId, leaseGeneration: claimed!.leaseGeneration, leaseDurationSeconds: 60 })).rejects.toThrow("Task lease lost");
+  });
+
   it("rolls back approval decisions when the mission is not waiting for approval", async () => {
     const aggregate = await repository.createMission({
       userId,
