@@ -114,6 +114,20 @@ export class PostgresMissionRepository implements MissionRepository{
     from nexus.tasks t
     join nexus.missions m on m.id=t.mission_id
     where m.status in ('pending','running')
+      -- A task marked as approval-required is never claimable until its
+      -- owner has approved the matching task and that approval is still valid.
+      and (
+        not t.requires_approval
+        or exists (
+          select 1
+          from nexus.approvals approval
+          where approval.task_id=t.id
+            and approval.mission_id=t.mission_id
+            and approval.user_id=m.user_id
+            and approval.status='approved'
+            and (approval.expires_at is null or approval.expires_at>now())
+        )
+      )
       and not exists (select 1 from nexus.task_actions a where a.task_id=t.id and a.status='unknown')
       and (
         (t.status in ('pending','retry_wait') and t.available_at<=now())
