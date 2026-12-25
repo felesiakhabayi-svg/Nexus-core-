@@ -25,7 +25,7 @@ async function start(options: { authenticated?: boolean; ready?: boolean; maxBod
         created.push(input);
         return { ...aggregate, mission: { ...aggregate.mission, userId: input.userId, goal: input.goal } };
       },
-      getMission: async (_missionId, ownerId) => ownerId === userId ? aggregate : null
+      getMission: async (missionId, ownerId) => missionId === aggregate.mission.id && ownerId === userId ? aggregate : null
     },
     authenticate: async request => {
       if (options.authenticated === false || request.headers.authorization !== "Bearer valid-test-token") return null;
