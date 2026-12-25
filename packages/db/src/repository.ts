@@ -71,6 +71,7 @@ export interface MissionRepository {
     retryable?: boolean;
     retryDelaySeconds?: number;
   }): Promise<PersistedTask>;
+  requestApproval(input: { missionId: string; taskId: string; userId: string; expiresAt?: string }): Promise<ApprovalRecord>;
   createApproval(input: {
     missionId: string;
     taskId: string;
