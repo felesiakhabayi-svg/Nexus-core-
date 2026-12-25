@@ -7,7 +7,7 @@ export interface AuthenticatedPrincipal {
 }
 
 export interface NexusApiOptions {
-  repository: Pick<MissionRepository, "createMission" | "getMission">;
+  repository: Pick<MissionRepository, "createMission" | "getMission" | "requestApproval" | "decideApproval">;
   /** Must validate the bearer token with a trusted identity provider. */
   authenticate(request: IncomingMessage): Promise<AuthenticatedPrincipal | null>;
   /** Optional dependency check for readiness; never expose its error to clients. */
@@ -147,6 +147,31 @@ export function createNexusApiServer(options: NexusApiOptions): Server {
         return;
       }
 
+      const approvalRequest = request.method === "POST" ? /^\/v1\/missions\/([0-9a-fA-F-]{36})\/tasks\/([0-9a-fA-F-]{36})\/approvals$/.exec(url.pathname) : null;
+      if (approvalRequest) {
+        let expiresAt: string | undefined;
+        if (request.headers["content-length"] !== "0" || request.headers["transfer-encoding"]) {
+          const body = await readJson(request, maxBodyBytes);
+          if (!isRecord(body) || Object.keys(body).some(key => key !== "expiresAt")) throw new TypeError("Approval request may contain only expiresAt.");
+          if (body.expiresAt !== undefined) {
+            if (typeof body.expiresAt !== "string" || Number.isNaN(Date.parse(body.expiresAt))) throw new TypeError("expiresAt must be a valid date-time string.");
+            expiresAt = body.expiresAt;
+          }
+        }
+        const approval = await options.repository.requestApproval({ missionId: approvalRequest[1]!, taskId: approvalRequest[2]!, userId: principal.userId, ...(expiresAt ? { expiresAt } : {}) });
+        send(response, 201, approval);
+        return;
+      }
+
+      const approvalDecision = request.method === "POST" ? /^\/v1\/approvals\/([0-9a-fA-F-]{36})\/decision$/.exec(url.pathname) : null;
+      if (approvalDecision) {
+        const body = await readJson(request, maxBodyBytes);
+        if (!isRecord(body) || !["approved", "rejected"].includes(String(body.decision)) || Object.keys(body).some(key => !["decision", "reason"].includes(key)) || (body.reason !== undefined && typeof body.reason !== "string")) throw new TypeError("Decision must be approved or rejected and may include a reason.");
+        const approval = await options.repository.decideApproval({ approvalId: approvalDecision[1]!, userId: principal.userId, decision: body.decision as "approved" | "rejected", expectedStatus: "pending", ...(typeof body.reason === "string" ? { reason: body.reason } : {}) });
+        send(response, 200, approval);
+        return;
+      }
+
       const match = request.method === "GET" ? /^\/v1\/missions\/([0-9a-fA-F-]{36})$/.exec(url.pathname) : null;
       if (match) {
         const aggregate = await options.repository.getMission(match[1]!, principal.userId);
@@ -164,6 +189,8 @@ export function createNexusApiServer(options: NexusApiOptions): Server {
         send(response, 413, { error: "payload_too_large" });
       } else if (error instanceof TypeError) {
         send(response, 400, { error: "invalid_request", message: error.message });
+      } else if (error instanceof Error && /conflict|rejected:/.test(error.message)) {
+        send(response, 409, { error: "conflict" });
       } else {
         send(response, 500, { error: "internal_error" });
       }
