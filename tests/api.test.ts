@@ -97,6 +97,16 @@ describe("NEXUS authenticated mission API", () => {
     expect(created).toHaveLength(0);
   });
 
+  it("rejects empty task plans before persistence", async () => {
+    await start();
+    const response = await fetch(`${baseUrl}/v1/missions`, {
+      method: "POST", headers,
+      body: JSON.stringify({ goal: "Empty plan", tasks: [] })
+    });
+    expect(response.status).toBe(400);
+    expect(created).toHaveLength(0);
+  });
+
   it("validates dependency graphs before persisting", async () => {
     await start();
     const response = await fetch(`${baseUrl}/v1/missions`, {
