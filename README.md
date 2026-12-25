@@ -85,3 +85,12 @@ Security properties:
 - Responses use no-store and basic content-sniffing/frame protections.
 
 This is an API boundary, not a deployed service. The Supabase Auth adapter is implemented but must be configured with the project's HTTPS URL and public anon key. Network/TLS termination, rate limiting, database connection lifecycle, observability and deployment configuration are still required. No credentials or hosted infrastructure are configured by this change.
+
+
+## Multi-model intelligence foundation
+
+The `packages/intelligence` package now defines provider-neutral contracts for chat messages, model capabilities, usage metadata, provider adapters, model descriptors, a model registry, and capability/cost-aware model selection. This keeps orchestration independent from any one model vendor.
+
+The first tests use mock Google- and NVIDIA-labelled providers only. They do **not** call Gemini, NVIDIA NIM, or any external API. Live adapters will be added after the provider contracts are validated and secure server-side secret handling, request limits, timeouts, cancellation, usage accounting, and provider-specific error normalization are in place.
+
+Provider selection is explicit and deterministic. The initial router does not silently switch providers after a failed request; fallback requires a separate policy so that a failure cannot unexpectedly change privacy, cost, model capability, or data residency. Cost tiers are configuration labels, not live price quotes. Do not put API keys in source code, mobile clients, or GitHub.
