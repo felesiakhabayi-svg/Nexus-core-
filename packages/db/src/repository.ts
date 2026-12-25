@@ -23,6 +23,7 @@ import type {
 export interface MissionRepository {
   createMission(input: CreateMissionInput): Promise<MissionAggregate>;
   getMission(missionId: string, userId: string): Promise<MissionAggregate | null>;
+  cancelMission(input: { missionId: string; userId: string }): Promise<PersistedMission>;
   appendEvent(input: {
     missionId: string;
     taskId?: string;
