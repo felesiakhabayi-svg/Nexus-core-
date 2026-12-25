@@ -80,27 +80,16 @@ const integration = describe.skipIf(!databaseUrl)("PostgreSQL adapter against re
     expect(loaded?.mission.goal).toBe("Verify durable NEXUS mission persistence");
     expect(loaded?.tasks[0]?.payload).toEqual({ check: "round-trip" });
 
-    const running = await repository.transitionMission({
-      missionId: aggregate.mission.id,
-      expectedVersion: aggregate.mission.version,
-      status: "waiting_approval"
-    });
-    expect(running.status).toBe("waiting_approval");
-    expect(running.version).toBe(aggregate.mission.version + 1);
-
-    const waiting = await repository.transitionTask({
-      taskId: task.id,
-      expectedStatus: "pending",
-      status: "waiting_approval"
-    });
-    expect(waiting.status).toBe("waiting_approval");
-
-    const approval = await repository.createApproval({
+    const approval = await repository.requestApproval({
       missionId: aggregate.mission.id,
       taskId: task.id,
-      userId,
-      requestedPayloadHash: hashJsonPayload(task.payload)
+      userId
     });
+    const approvalState = await repository.getMission(aggregate.mission.id, userId);
+    expect(approvalState?.mission.status).toBe("waiting_approval");
+    expect(approvalState?.tasks[0]?.status).toBe("waiting_approval");
+    await expect(pool.query("update nexus.tasks set payload = $2 where id = $1", [task.id, { check: "tampered" }]))
+      .rejects.toThrow("payload is immutable");
     await expect(repository.createApproval({ missionId: aggregate.mission.id, taskId: task.id, userId, requestedPayloadHash: "f".repeat(64) })).rejects.toThrow("task, mission, and owner must match");
     expect(approval.status).toBe("pending");
 
