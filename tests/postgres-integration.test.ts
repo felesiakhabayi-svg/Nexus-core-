@@ -73,6 +73,8 @@ const integration = describe.skipIf(!databaseUrl)("PostgreSQL adapter against re
     expect(aggregate.events.map((event) => event.eventType)).toContain("mission.created");
 
     const task = aggregate.tasks[0]!;
+    // The worker must not execute an approval-required task before an owner decision.
+    expect(await repository.claimNextTask({ workerId: "pre-approval-worker", leaseDurationSeconds: 60 })).toBeNull();
     const loaded = await repository.getMission(aggregate.mission.id, userId);
     expect(loaded?.mission.goal).toBe("Verify durable NEXUS mission persistence");
     expect(loaded?.tasks[0]?.payload).toEqual({ check: "round-trip" });
