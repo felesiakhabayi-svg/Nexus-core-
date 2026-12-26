@@ -160,3 +160,5 @@ export class ModelRouter {
 export { GeminiProvider } from "./providers/gemini.js";
 export { NvidiaNimProvider } from "./providers/nvidia-nim.js";
 export { ModelProviderHttpError, ModelProviderResponseError } from "./providers/http.js";
+
+export { registerNvidiaAndGemini, type NvidiaGeminiRegistration, type ProviderRegistration } from "./providers/register.js";
