@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { ModelDescriptor, ModelGenerateRequest } from "../packages/intelligence/src/index.js";
 import { GeminiProvider } from "../packages/intelligence/src/providers/gemini.js";
 import { NvidiaNimProvider } from "../packages/intelligence/src/providers/nvidia-nim.js";
+import { registerNvidiaAndGemini } from "../packages/intelligence/src/providers/register.js";
+import { ModelRegistry, ModelRouter } from "../packages/intelligence/src/index.js";
 
 const nvidiaModel: ModelDescriptor = {
   providerId: "nvidia",
@@ -112,5 +114,31 @@ describe("provider transport security", () => {
     const pending = provider.generate(geminiModel, { ...request, signal: controller.signal });
     controller.abort();
     await expect(pending).rejects.toThrow("cancelled");
+  });
+});
+
+
+describe("combined NVIDIA and Gemini registration", () => {
+  it("registers both providers and routes to either configured model", () => {
+    const registry = new ModelRegistry();
+    registerNvidiaAndGemini(registry, {
+      nvidia: { options: { apiKey: "nvidia-test-key" }, model: nvidiaModel },
+      gemini: { options: { apiKey: "gemini-test-key" }, model: geminiModel }
+    });
+    expect(registry.listModels().map(model => model.providerId).sort()).toEqual(["google", "nvidia"]);
+    const router = new ModelRouter(registry);
+    expect(router.select({ preferredProviderIds: ["nvidia"] }).providerId).toBe("nvidia");
+    expect(router.select({ preferredProviderIds: ["google"] }).providerId).toBe("google");
+  });
+
+  it("rejects duplicate registration without replacing existing providers", () => {
+    const registry = new ModelRegistry();
+    const config = {
+      nvidia: { options: { apiKey: "nvidia-test-key" }, model: nvidiaModel },
+      gemini: { options: { apiKey: "gemini-test-key" }, model: geminiModel }
+    };
+    registerNvidiaAndGemini(registry, config);
+    expect(() => registerNvidiaAndGemini(registry, config)).toThrow("already registered");
+    expect(registry.listModels()).toHaveLength(2);
   });
 });
