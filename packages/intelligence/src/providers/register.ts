@@ -37,6 +37,12 @@ export function registerNvidiaAndGemini(
       throw new TypeError("Configured provider models require a model ID and display name.");
     }
   }
+  if (registry.getProvider("nvidia") || registry.getProvider("google")) {
+    throw new Error("NVIDIA or Gemini provider is already registered.");
+  }
+  if (registry.getModel("nvidia", config.nvidia.model.modelId) || registry.getModel("google", config.gemini.model.modelId)) {
+    throw new Error("A configured NVIDIA or Gemini model is already registered.");
+  }
   registry.registerProvider(nvidia);
   registry.registerProvider(gemini);
   registry.registerModel(config.nvidia.model);
