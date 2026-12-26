@@ -98,3 +98,17 @@ export function finishReason(value: unknown): "stop" | "length" | "tool_call" | 
   if (["tool_calls", "function_call"].includes(normalized)) return "tool_call";
   return "unknown";
 }
+
+export function secureBaseUrl(value: string | undefined, fallback: string): string {
+  const candidate = value ?? fallback;
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    throw new TypeError("Provider baseUrl must be a valid HTTPS URL.");
+  }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new TypeError("Provider baseUrl must use HTTPS and cannot contain credentials, query parameters, or a fragment.");
+  }
+  return parsed.toString().replace(/\\/$/, "");
+}
