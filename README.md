@@ -98,7 +98,7 @@ Provider selection is explicit and deterministic. The initial router does not si
 
 ## NVIDIA NIM and Google Gemini adapters
 
-The intelligence package includes server-side provider adapters:
+The intelligence package includes server-side provider adapters and a `registerNvidiaAndGemini` helper that registers both into the existing `ModelRegistry` in one server-side setup call. Model IDs are explicitly configured rather than hard-coded:
 
 - `NvidiaNimProvider` calls NVIDIA's OpenAI-compatible `/chat/completions` endpoint.
 - `GeminiProvider` calls Google's `models/{model}:generateContent` endpoint and maps system instructions and assistant turns to Gemini's request format.
@@ -109,10 +109,33 @@ The intelligence package includes server-side provider adapters:
 Example server-side setup:
 
 ```ts
-import { GeminiProvider, NvidiaNimProvider } from "./packages/intelligence/src/index.js";
+import { ModelRegistry, registerNvidiaAndGemini } from "./packages/intelligence/src/index.js";
 
-const nvidia = new NvidiaNimProvider({ apiKey: process.env.NVIDIA_NIM_API_KEY ?? "" });
-const gemini = new GeminiProvider({ apiKey: process.env.GEMINI_API_KEY ?? "" });
+const registry = new ModelRegistry();
+registerNvidiaAndGemini(registry, {
+  nvidia: {
+    options: { apiKey: process.env.NVIDIA_NIM_API_KEY ?? "" },
+    model: {
+      providerId: "nvidia",
+      modelId: process.env.NVIDIA_NIM_MODEL_ID ?? "",
+      displayName: "Configured NVIDIA NIM model",
+      capabilities: ["chat", "reasoning", "coding"],
+      costTier: "unknown",
+      enabled: true
+    }
+  },
+  gemini: {
+    options: { apiKey: process.env.GEMINI_API_KEY ?? "" },
+    model: {
+      providerId: "google",
+      modelId: process.env.GEMINI_MODEL_ID ?? "",
+      displayName: "Configured Gemini model",
+      capabilities: ["chat", "reasoning", "coding"],
+      costTier: "unknown",
+      enabled: true
+    }
+  }
+});
 ```
 
 The adapters are not yet wired to a deployed API service, and no provider credentials are configured. Live calls require server-side secret configuration and explicit approval of any provider usage or costs. Model IDs and pricing must be selected from each provider's current catalog; cost-tier labels in NEXUS are advisory only.
