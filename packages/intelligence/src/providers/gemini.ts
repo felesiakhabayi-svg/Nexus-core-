@@ -10,6 +10,7 @@ import {
   finishReason,
   providerFetch,
   readProviderJson,
+  secureBaseUrl,
   validateProviderOptions,
   type ProviderHttpOptions
 } from "./http.js";
@@ -27,7 +28,8 @@ export class GeminiProvider implements ModelProvider {
     validateProviderOptions(options, this.providerId);
     this.options = {
       ...options,
-      baseUrl: (options.baseUrl ?? "https://generativelanguage.googleapis.com/v1beta").replace(/\/$/, "")
+      baseUrl: secureBaseUrl(options.baseUrl, "https://generativelanguage.googleapis.com/v1beta"),
+      apiKey: options.apiKey.trim()
     };
   }
 
