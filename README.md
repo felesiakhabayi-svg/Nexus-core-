@@ -94,3 +94,25 @@ The `packages/intelligence` package now defines provider-neutral contracts for c
 The first tests use mock Google- and NVIDIA-labelled providers only. They do **not** call Gemini, NVIDIA NIM, or any external API. Live adapters will be added after the provider contracts are validated and secure server-side secret handling, request limits, timeouts, cancellation, usage accounting, and provider-specific error normalization are in place.
 
 Provider selection is explicit and deterministic. The initial router does not silently switch providers after a failed request; fallback requires a separate policy so that a failure cannot unexpectedly change privacy, cost, model capability, or data residency. Cost tiers are configuration labels, not live price quotes. Do not put API keys in source code, mobile clients, or GitHub.
+
+
+## NVIDIA NIM and Google Gemini adapters
+
+The intelligence package includes server-side provider adapters:
+
+- `NvidiaNimProvider` calls NVIDIA's OpenAI-compatible `/chat/completions` endpoint.
+- `GeminiProvider` calls Google's `models/{model}:generateContent` endpoint and maps system instructions and assistant turns to Gemini's request format.
+- Both use shared transport for HTTPS-only endpoint validation, bounded timeouts, caller cancellation, normalized HTTP errors, and response parsing that does not expose provider error bodies.
+- API keys are constructor-injected at runtime. Keep them in a server-side secret manager or environment (for example `NVIDIA_NIM_API_KEY` and `GEMINI_API_KEY`); never place them in source files, mobile apps, logs, or Git commits.
+- Tests use mocked fetch responses. They validate request mapping, response/usage mapping, cancellation, wrong-provider rejection, and safe error handling without contacting either provider or consuming API credits.
+
+Example server-side setup:
+
+```ts
+import { GeminiProvider, NvidiaNimProvider } from "./packages/intelligence/src/index.js";
+
+const nvidia = new NvidiaNimProvider({ apiKey: process.env.NVIDIA_NIM_API_KEY ?? "" });
+const gemini = new GeminiProvider({ apiKey: process.env.GEMINI_API_KEY ?? "" });
+```
+
+The adapters are not yet wired to a deployed API service, and no provider credentials are configured. Live calls require server-side secret configuration and explicit approval of any provider usage or costs. Model IDs and pricing must be selected from each provider's current catalog; cost-tier labels in NEXUS are advisory only.
