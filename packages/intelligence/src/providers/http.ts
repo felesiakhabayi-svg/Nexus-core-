@@ -110,5 +110,6 @@ export function secureBaseUrl(value: string | undefined, fallback: string): stri
   if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.search || parsed.hash) {
     throw new TypeError("Provider baseUrl must use HTTPS and cannot contain credentials, query parameters, or a fragment.");
   }
-  return parsed.toString().replace(/\\/$/, "");
+  const normalized = parsed.toString();
+  return normalized.endsWith("/") ? normalized.slice(0, -1) : normalized;
 }
