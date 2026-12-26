@@ -10,6 +10,7 @@ import {
   finishReason,
   providerFetch,
   readProviderJson,
+  secureBaseUrl,
   validateProviderOptions,
   type ProviderHttpOptions
 } from "./http.js";
@@ -27,7 +28,8 @@ export class NvidiaNimProvider implements ModelProvider {
     validateProviderOptions(options, this.providerId);
     this.options = {
       ...options,
-      baseUrl: (options.baseUrl ?? "https://integrate.api.nvidia.com/v1").replace(/\/$/, "")
+      baseUrl: secureBaseUrl(options.baseUrl, "https://integrate.api.nvidia.com/v1"),
+      apiKey: options.apiKey.trim()
     };
   }
 
