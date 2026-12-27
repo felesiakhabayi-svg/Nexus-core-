@@ -139,3 +139,10 @@ registerNvidiaAndGemini(registry, {
 ```
 
 The adapters are not yet wired to a deployed API service, and no provider credentials are configured. Live calls require server-side secret configuration and explicit approval of any provider usage or costs. Model IDs and pricing must be selected from each provider's current catalog; cost-tier labels in NEXUS are advisory only.
+
+
+## OpenRouter adapter
+
+The intelligence package also includes an `OpenRouterProvider` adapter for OpenRouter's OpenAI-compatible `/chat/completions` endpoint. Configure the API key only in the server environment as `OPENROUTER_API_KEY`; never commit it, embed it in the Android app, or paste it into chat. The model ID is configured separately and must be copied from the OpenRouter model catalogue. To prefer no-cost models, register only verified free model IDs with `costTier: "free"` and use the router's free-cost constraint. The `openrouter/free` model alias may also be configured where supported by the account/API.
+
+The adapter forwards caller cancellation, uses HTTPS-only base URL validation, maps response text/usage/finish reason, and does not expose provider error bodies. Tests use mocked HTTP responses and do not contact OpenRouter or consume credits. No API key is configured and no live provider request has been made. OpenRouter free-model availability and rate limits are controlled by OpenRouter and can change; a local `free` label is configuration, not a guarantee that a provider will never bill a request.
