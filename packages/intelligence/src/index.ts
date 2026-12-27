@@ -162,3 +162,5 @@ export { NvidiaNimProvider } from "./providers/nvidia-nim.js";
 export { ModelProviderHttpError, ModelProviderResponseError } from "./providers/http.js";
 
 export { registerNvidiaAndGemini, type NvidiaGeminiRegistration, type ProviderRegistration } from "./providers/register.js";
+
+export { OpenRouterProvider, type OpenRouterOptions } from "./providers/openrouter.js";
