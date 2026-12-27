@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ModelDescriptor, ModelGenerateRequest } from "../packages/intelligence/src/index.js";
 import { GeminiProvider } from "../packages/intelligence/src/providers/gemini.js";
 import { NvidiaNimProvider } from "../packages/intelligence/src/providers/nvidia-nim.js";
+import { OpenRouterProvider } from "../packages/intelligence/src/providers/openrouter.js";
 import { registerNvidiaAndGemini } from "../packages/intelligence/src/providers/register.js";
 import { ModelRegistry, ModelRouter } from "../packages/intelligence/src/index.js";
 
@@ -140,5 +141,64 @@ describe("combined NVIDIA and Gemini registration", () => {
     registerNvidiaAndGemini(registry, config);
     expect(() => registerNvidiaAndGemini(registry, config)).toThrow("already registered");
     expect(registry.listModels()).toHaveLength(2);
+  });
+});
+
+const openRouterModel: ModelDescriptor = {
+  providerId: "openrouter",
+  modelId: "openai/gpt-4o-mini:free",
+  displayName: "OpenRouter free test model",
+  capabilities: ["chat"],
+  costTier: "free",
+  enabled: true
+};
+
+describe("OpenRouter adapter", () => {
+  it("sends an authenticated OpenAI-compatible request and maps the response", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      expect(String(input)).toBe("https://openrouter.ai/api/v1/chat/completions");
+      const headers = new Headers(init?.headers);
+      expect(headers.get("authorization")).toBe("Bearer openrouter-test-secret");
+      expect(headers.get("http-referer")).toBe("https://nexus.example");
+      expect(headers.get("x-title")).toBe("NEXUS CORE");
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      expect(body.model).toBe(openRouterModel.modelId);
+      expect(body.max_tokens).toBe(128);
+      expect(body.temperature).toBe(0.2);
+      expect(body.messages).toEqual(request.messages);
+      return new Response(JSON.stringify({
+        id: "req-or-1",
+        choices: [{ message: { role: "assistant", content: "Hello from OpenRouter" }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 8, completion_tokens: 5, total_tokens: 13 }
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    const provider = new OpenRouterProvider({
+      apiKey: "openrouter-test-secret",
+      fetch: fetchMock,
+      siteUrl: "https://nexus.example",
+      appName: "NEXUS CORE"
+    });
+    const result = await provider.generate(openRouterModel, request);
+    expect(result.text).toBe("Hello from OpenRouter");
+    expect(result.finishReason).toBe("stop");
+    expect(result.providerRequestId).toBe("req-or-1");
+    expect(result.usage).toEqual({ inputTokens: 8, outputTokens: 5, totalTokens: 13 });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("rejects another provider's model and unsafe metadata URLs", async () => {
+    const provider = new OpenRouterProvider({ apiKey: "test" });
+    await expect(provider.generate(geminiModel, request)).rejects.toThrow("another provider");
+    expect(() => new OpenRouterProvider({ apiKey: "test", siteUrl: "http://nexus.example" }))
+      .toThrow("HTTPS URL");
+  });
+
+  it("does not expose provider error bodies", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      new Response("private provider diagnostic", { status: 429 })
+    );
+    const provider = new OpenRouterProvider({ apiKey: "secret", fetch: fetchMock });
+    await expect(provider.generate(openRouterModel, request)).rejects.toThrow("HTTP 429");
+    await expect(provider.generate(openRouterModel, request)).rejects.not.toThrow("private provider diagnostic");
   });
 });
