@@ -16,6 +16,8 @@ import {
 } from "./http.js";
 
 export interface OpenRouterOptions extends ProviderHttpOptions {
+  /** Reject every model ID that is not explicitly marked as a free endpoint. */
+  freeOnly?: boolean;
   /** Optional application URL sent as HTTP-Referer for OpenRouter rankings. */
   siteUrl?: string;
   /** Optional application name sent as X-Title. */
@@ -50,6 +52,9 @@ export class OpenRouterProvider implements ModelProvider {
       throw new TypeError("OpenRouter adapter received a model for another provider.");
     }
     if (!model.modelId.trim()) throw new TypeError("OpenRouter model ID is required.");
+    if (this.options.freeOnly && !model.modelId.endsWith(":free")) {
+      throw new Error("OpenRouter free-only mode refuses model IDs without the :free suffix.");
+    }
 
     const response = await providerFetch(
       this.providerId,
