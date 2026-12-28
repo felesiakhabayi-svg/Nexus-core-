@@ -1,6 +1,7 @@
 import { ModelRegistry, type ModelDescriptor } from "../index.js";
 import { GeminiProvider, type GeminiOptions } from "./gemini.js";
 import { NvidiaNimProvider, type NvidiaNimOptions } from "./nvidia-nim.js";
+import { OpenRouterProvider, type OpenRouterOptions } from "./openrouter.js";
 
 export interface ProviderRegistration<TOptions> {
   options: TOptions;
@@ -10,6 +11,11 @@ export interface ProviderRegistration<TOptions> {
 export interface NvidiaGeminiRegistration {
   nvidia: ProviderRegistration<NvidiaNimOptions>;
   gemini: ProviderRegistration<GeminiOptions>;
+}
+
+export interface OpenRouterFreeRegistration {
+  options: Omit<OpenRouterOptions, "freeOnly">;
+  model: ModelDescriptor;
 }
 
 /**
@@ -47,4 +53,35 @@ export function registerNvidiaAndGemini(
   registry.registerProvider(gemini);
   registry.registerModel(config.nvidia.model);
   registry.registerModel(config.gemini.model);
+}
+
+/**
+ * Registers one explicitly named OpenRouter free endpoint. The adapter refuses
+ * model IDs without the :free suffix; the descriptor is also constrained to
+ * costTier=free so the local router can enforce maxCostTier=free.
+ */
+export function registerOpenRouterFreeModel(
+  registry: ModelRegistry,
+  config: OpenRouterFreeRegistration
+): void {
+  const model = config.model;
+  if (model.providerId !== "openrouter") {
+    throw new TypeError("OpenRouter model descriptor must use providerId 'openrouter'.");
+  }
+  if (!model.modelId.trim().endsWith(":free")) {
+    throw new TypeError("OpenRouter free model ID must end with :free.");
+  }
+  if (model.costTier !== "free") {
+    throw new TypeError("OpenRouter free model descriptor must use costTier 'free'.");
+  }
+  if (!model.enabled) {
+    throw new TypeError("OpenRouter free model must be enabled to register.");
+  }
+  if (registry.getProvider("openrouter") || registry.getModel("openrouter", model.modelId)) {
+    throw new Error("OpenRouter provider or model is already registered.");
+  }
+
+  const provider = new OpenRouterProvider({ ...config.options, freeOnly: true });
+  registry.registerProvider(provider);
+  registry.registerModel(model);
 }
