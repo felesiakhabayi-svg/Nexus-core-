@@ -24,7 +24,7 @@ const aggregate: MissionAggregate = {
 let server: Server | undefined;
 let baseUrl = "";
 
-async function start(options: { authenticated?: boolean; ready?: boolean; maxBodyBytes?: number; modelRouter?: Pick<ModelRouter, "select" | "generate"> } = {}) {
+async function start(options: { authenticated?: boolean; ready?: boolean; maxBodyBytes?: number; modelRouter?: Pick<ModelRouter, "select" | "generate">; maxChatRequestsPerMinute?: number } = {}) {
   const api = createNexusApiServer({
     repository: {
       createMission: async input => {
@@ -44,7 +44,8 @@ async function start(options: { authenticated?: boolean; ready?: boolean; maxBod
       if (options.ready === false) throw new Error("database unavailable");
     },
     ...(options.maxBodyBytes === undefined ? {} : { maxBodyBytes: options.maxBodyBytes }),
-    ...(options.modelRouter === undefined ? {} : { modelRouter: options.modelRouter })
+    ...(options.modelRouter === undefined ? {} : { modelRouter: options.modelRouter }),
+    ...(options.maxChatRequestsPerMinute === undefined ? {} : { maxChatRequestsPerMinute: options.maxChatRequestsPerMinute })
   });
   await new Promise<void>(resolve => api.listen(0, "127.0.0.1", resolve));
   const address = api.address();
@@ -266,6 +267,32 @@ describe("NEXUS authenticated mission API", () => {
     });
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ error: "invalid_request" });
+  });
+
+
+  it("enforces a per-user chat request limit and returns retry guidance", async () => {
+    const registry = new ModelRegistry();
+    registry.registerProvider({
+      providerId: "openrouter",
+      generate: async selected => ({
+        providerId: "openrouter", modelId: selected.modelId, text: "ok", finishReason: "stop"
+      })
+    });
+    registry.registerModel({
+      providerId: "openrouter", modelId: "nvidia/test:free", displayName: "Test free",
+      capabilities: ["chat"], costTier: "free", enabled: true
+    });
+    await start({ modelRouter: new ModelRouter(registry), maxChatRequestsPerMinute: 2 });
+    const sendChat = () => fetch(`${baseUrl}/v1/chat/completions`, {
+      method: "POST", headers,
+      body: JSON.stringify({ messages: [{ role: "user", content: "Hello" }] })
+    });
+    expect((await sendChat()).status).toBe(200);
+    expect((await sendChat()).status).toBe(200);
+    const limited = await sendChat();
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect(await limited.json()).toEqual({ error: "chat_rate_limit_exceeded" });
   });
 
   it("rejects unsupported HTTP routes", async () => {
