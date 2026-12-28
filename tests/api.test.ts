@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { Server } from "node:http";
 import { createNexusApiServer } from "../packages/api/src/server.js";
-import { ModelRegistry, ModelRouter, type ModelDescriptor } from "../packages/intelligence/src/index.js";
+import { ModelRegistry, ModelRouter, registerOpenRouterFreeModel, type ModelDescriptor } from "../packages/intelligence/src/index.js";
 import type { ApprovalRecord, CreateMissionInput, MissionAggregate } from "../packages/db/src/types.js";
 
 const userId = "11111111-1111-4111-8111-111111111111";
@@ -293,6 +293,67 @@ describe("NEXUS authenticated mission API", () => {
     expect(limited.status).toBe(429);
     expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
     expect(await limited.json()).toEqual({ error: "chat_rate_limit_exceeded" });
+  });
+
+  it("routes an authenticated API chat request through the real OpenRouter adapter using mocked HTTP", async () => {
+    const registry = new ModelRegistry();
+    const outbound: { url: string; init?: RequestInit }[] = [];
+    registerOpenRouterFreeModel(registry, {
+      options: {
+        apiKey: "server-side-test-secret",
+        fetch: async (input, init) => {
+          outbound.push({ url: String(input), init });
+          return new Response(JSON.stringify({
+            id: "or-test-request",
+            choices: [{ message: { role: "assistant", content: "NEXUS adapter path verified." }, finish_reason: "stop" }],
+            usage: { prompt_tokens: 12, completion_tokens: 7, total_tokens: 19 }
+          }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+      },
+      model: {
+        providerId: "openrouter",
+        modelId: "nvidia/nemotron-3.5-lightning:free",
+        displayName: "NVIDIA Nemotron free integration test",
+        capabilities: ["chat", "reasoning", "coding"],
+        costTier: "free",
+        enabled: true
+      }
+    });
+    await start({ modelRouter: new ModelRouter(registry) });
+
+    const response = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        messages: [
+          { role: "system", content: "Answer concisely." },
+          { role: "user", content: "Verify the NEXUS provider path." }
+        ],
+        temperature: 0.2,
+        maxOutputTokens: 96
+      })
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      providerId: "openrouter",
+      modelId: "nvidia/nemotron-3.5-lightning:free",
+      text: "NEXUS adapter path verified.",
+      finishReason: "stop",
+      usage: { inputTokens: 12, outputTokens: 7, totalTokens: 19 }
+    });
+    expect(outbound).toHaveLength(1);
+    expect(outbound[0]?.url).toBe("https://openrouter.ai/api/v1/chat/completions");
+    expect(new Headers(outbound[0]?.init?.headers).get("authorization")).toBe("Bearer server-side-test-secret");
+    expect(JSON.parse(String(outbound[0]?.init?.body))).toEqual({
+      model: "nvidia/nemotron-3.5-lightning:free",
+      messages: [
+        { role: "system", content: "Answer concisely." },
+        { role: "user", content: "Verify the NEXUS provider path." }
+      ],
+      temperature: 0.2,
+      max_tokens: 96
+    });
   });
 
   it("rejects unsupported HTTP routes", async () => {
