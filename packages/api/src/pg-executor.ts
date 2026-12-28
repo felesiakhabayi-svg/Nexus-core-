@@ -14,7 +14,7 @@ export class PgExecutor implements TransactionalSqlExecutor {
     params: readonly unknown[] = []
   ): Promise<SqlResult<Row>> {
     const result = await this.pool.query(sql, [...params]);
-    return { rows: result.rows as Row[] };
+    return { rows: result.rows as unknown as Row[] };
   }
 
   async transaction<T>(work: (connection: SqlConnection) => Promise<T>): Promise<T> {
@@ -27,7 +27,7 @@ export class PgExecutor implements TransactionalSqlExecutor {
           params: readonly unknown[] = []
         ): Promise<SqlResult<Row>> => {
           const result = await client.query(sql, [...params]);
-          return { rows: result.rows as Row[] };
+          return { rows: result.rows as unknown as Row[] };
         }
       };
       const value = await work(connection);
