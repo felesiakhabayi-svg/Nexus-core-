@@ -10,7 +10,9 @@ const valid = {
 describe("production runtime configuration", () => {
   it("loads required settings and safe defaults without requiring a model key", () => {
     expect(loadRuntimeConfig(valid)).toEqual({
-      ...valid,
+      databaseUrl: valid.DATABASE_URL,
+      supabaseUrl: valid.SUPABASE_URL,
+      supabaseAnonKey: valid.SUPABASE_ANON_KEY,
       port: 8080,
       databasePoolMax: 5
     });
