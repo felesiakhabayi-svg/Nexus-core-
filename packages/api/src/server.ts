@@ -225,9 +225,6 @@ export function createNexusApiServer(options: NexusApiOptions): Server {
           const result = await modelRouter.generate({
             requiredCapabilities: ["chat"],
             preferredProviderIds: ["openrouter"],
-            excludedProviderIds: modelRouter.select({ requiredCapabilities: ["chat"], maxCostTier: "free" }).providerId === "openrouter"
-              ? []
-              : [selected.providerId],
             maxCostTier: "free"
           }, body);
           send(response, 200, {
