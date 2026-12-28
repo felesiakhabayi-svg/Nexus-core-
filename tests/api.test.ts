@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { Server } from "node:http";
 import { createNexusApiServer } from "../packages/api/src/server.js";
+import { ModelRegistry, ModelRouter, type ModelDescriptor } from "../packages/intelligence/src/index.js";
 import type { ApprovalRecord, CreateMissionInput, MissionAggregate } from "../packages/db/src/types.js";
 
 const userId = "11111111-1111-4111-8111-111111111111";
@@ -23,7 +24,7 @@ const aggregate: MissionAggregate = {
 let server: Server | undefined;
 let baseUrl = "";
 
-async function start(options: { authenticated?: boolean; ready?: boolean; maxBodyBytes?: number } = {}) {
+async function start(options: { authenticated?: boolean; ready?: boolean; maxBodyBytes?: number; modelRouter?: Pick<ModelRouter, "select" | "generate"> } = {}) {
   const api = createNexusApiServer({
     repository: {
       createMission: async input => {
@@ -42,7 +43,8 @@ async function start(options: { authenticated?: boolean; ready?: boolean; maxBod
     readiness: async () => {
       if (options.ready === false) throw new Error("database unavailable");
     },
-    ...(options.maxBodyBytes === undefined ? {} : { maxBodyBytes: options.maxBodyBytes })
+    ...(options.maxBodyBytes === undefined ? {} : { maxBodyBytes: options.maxBodyBytes }),
+    ...(options.modelRouter === undefined ? {} : { modelRouter: options.modelRouter })
   });
   await new Promise<void>(resolve => api.listen(0, "127.0.0.1", resolve));
   const address = api.address();
@@ -198,6 +200,72 @@ describe("NEXUS authenticated mission API", () => {
     expect(response.status).toBe(200);
     expect(cancellations).toEqual([{ missionId: "33333333-3333-4333-8333-333333333333", userId }]);
     expect((await response.json() as { mission: { status: string } }).mission.status).toBe("cancelled");
+  });
+
+
+  it("serves authenticated chat through the configured free OpenRouter model", async () => {
+    const registry = new ModelRegistry();
+    const model: ModelDescriptor = {
+      providerId: "openrouter",
+      modelId: "nvidia/nemotron-3.5-lightning:free",
+      displayName: "NVIDIA Nemotron free test",
+      capabilities: ["chat", "reasoning"],
+      costTier: "free",
+      enabled: true
+    };
+    registry.registerProvider({
+      providerId: "openrouter",
+      generate: async (selected, request) => ({
+        providerId: "openrouter",
+        modelId: selected.modelId,
+        text: `Reply to: ${request.messages.at(-1)?.content ?? ""}`,
+        finishReason: "stop"
+      })
+    });
+    registry.registerModel(model);
+    await start({ modelRouter: new ModelRouter(registry) });
+    const response = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: "POST", headers,
+      body: JSON.stringify({ messages: [{ role: "user", content: "Hello NEXUS" }], maxOutputTokens: 128 })
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      providerId: "openrouter",
+      modelId: "nvidia/nemotron-3.5-lightning:free",
+      text: "Reply to: Hello NEXUS",
+      finishReason: "stop"
+    });
+  });
+
+  it("does not allow chat without a configured model router", async () => {
+    await start();
+    const response = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: "POST", headers,
+      body: JSON.stringify({ messages: [{ role: "user", content: "Hello" }] })
+    });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "model_provider_not_configured" });
+  });
+
+  it("validates chat input and rejects unsupported fields", async () => {
+    const registry = new ModelRegistry();
+    registry.registerProvider({
+      providerId: "openrouter",
+      generate: async selected => ({
+        providerId: "openrouter", modelId: selected.modelId, text: "unused", finishReason: "stop"
+      })
+    });
+    registry.registerModel({
+      providerId: "openrouter", modelId: "nvidia/test:free", displayName: "Test free",
+      capabilities: ["chat"], costTier: "free", enabled: true
+    });
+    await start({ modelRouter: new ModelRouter(registry) });
+    const response = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: "POST", headers,
+      body: JSON.stringify({ messages: [{ role: "user", content: "Hello" }], providerApiKey: "should-not-be-accepted" })
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: "invalid_request" });
   });
 
   it("rejects unsupported HTTP routes", async () => {
