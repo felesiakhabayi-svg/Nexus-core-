@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { validateMissionInput, type CreateMissionInput, type JsonValue } from "../../db/src/types.js";
 import type { MissionRepository } from "../../db/src/repository.js";
+import { ModelRegistry, ModelRouter, registerOpenRouterFreeModel, type ModelGenerateRequest } from "../../intelligence/src/index.js";
 
 export interface AuthenticatedPrincipal {
   userId: string;
@@ -13,6 +14,8 @@ export interface NexusApiOptions {
   /** Optional dependency check for readiness; never expose its error to clients. */
   readiness?: () => Promise<void>;
   maxBodyBytes?: number;
+  /** Optional injected router for tests or explicitly configured server runtimes. */
+  modelRouter?: Pick<ModelRouter, "select" | "generate">;
 }
 
 const DEFAULT_MAX_BODY_BYTES = 64 * 1024;
@@ -51,6 +54,63 @@ async function readJson(request: IncomingMessage, maxBytes: number): Promise<unk
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseChatBody(value: unknown): ModelGenerateRequest {
+  if (!isRecord(value)) throw new TypeError("Chat request must be a JSON object.");
+  const allowed = new Set(["messages", "temperature", "maxOutputTokens"]);
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) throw new TypeError(`Unsupported chat field: ${key}.`);
+  }
+  if (!Array.isArray(value.messages) || value.messages.length < 1 || value.messages.length > 20) {
+    throw new TypeError("messages must contain between 1 and 20 messages.");
+  }
+  let totalCharacters = 0;
+  const messages = value.messages.map((item, index) => {
+    if (!isRecord(item) || Object.keys(item).some(key => !["role", "content"].includes(key))) {
+      throw new TypeError(`messages[${index}] must contain only role and content.`);
+    }
+    if (!["system", "user", "assistant"].includes(String(item.role))) {
+      throw new TypeError(`messages[${index}].role is invalid.`);
+    }
+    if (typeof item.content !== "string" || !item.content.trim() || item.content.length > 12_000) {
+      throw new TypeError(`messages[${index}].content must be a non-empty string up to 12000 characters.`);
+    }
+    totalCharacters += item.content.length;
+    return { role: item.role as "system" | "user" | "assistant", content: item.content };
+  });
+  if (totalCharacters > 32_000) throw new TypeError("Combined message content exceeds 32000 characters.");
+  if (value.temperature !== undefined &&
+      (typeof value.temperature !== "number" || !Number.isFinite(value.temperature) || value.temperature < 0 || value.temperature > 2)) {
+    throw new TypeError("temperature must be a number between 0 and 2.");
+  }
+  if (value.maxOutputTokens !== undefined &&
+      (!Number.isInteger(value.maxOutputTokens) || (value.maxOutputTokens as number) < 1 || (value.maxOutputTokens as number) > 2048)) {
+    throw new TypeError("maxOutputTokens must be an integer between 1 and 2048.");
+  }
+  return {
+    messages,
+    ...(typeof value.temperature === "number" ? { temperature: value.temperature } : {}),
+    ...(typeof value.maxOutputTokens === "number" ? { maxOutputTokens: value.maxOutputTokens } : {})
+  };
+}
+
+function createEnvironmentModelRouter(): ModelRouter | undefined {
+  const apiKey = process.env.OPENROUTER_API_KEY?.trim();
+  if (!apiKey) return undefined;
+  const registry = new ModelRegistry();
+  registerOpenRouterFreeModel(registry, {
+    options: { apiKey },
+    model: {
+      providerId: "openrouter",
+      modelId: "nvidia/nemotron-3.5-lightning:free",
+      displayName: "NVIDIA Nemotron 3.5 Lightning (OpenRouter free endpoint)",
+      capabilities: ["chat", "reasoning", "coding"],
+      costTier: "free",
+      enabled: true
+    }
+  });
+  return new ModelRouter(registry);
 }
 
 function parseMissionBody(value: unknown, userId: string): CreateMissionInput {
@@ -110,6 +170,7 @@ export function createNexusApiServer(options: NexusApiOptions): Server {
     throw new TypeError("maxBodyBytes must be an integer between 1024 and 1048576.");
   }
 
+  const modelRouter = options.modelRouter ?? createEnvironmentModelRouter();
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://nexus.internal");
     if (request.method === "GET" && url.pathname === "/healthz") {
@@ -139,6 +200,49 @@ export function createNexusApiServer(options: NexusApiOptions): Server {
     }
 
     try {
+      if (request.method === "POST" && url.pathname === "/v1/chat/completions") {
+        const body = parseChatBody(await readJson(request, maxBodyBytes));
+        if (!modelRouter) {
+          send(response, 503, { error: "model_provider_not_configured" });
+          return;
+        }
+        let selected;
+        try {
+          selected = modelRouter.select({
+            requiredCapabilities: ["chat"],
+            preferredProviderIds: ["openrouter"],
+            maxCostTier: "free"
+          });
+        } catch {
+          send(response, 503, { error: "model_provider_unavailable" });
+          return;
+        }
+        if (selected.providerId !== "openrouter" || !selected.modelId.endsWith(":free")) {
+          send(response, 503, { error: "free_model_unavailable" });
+          return;
+        }
+        try {
+          const result = await modelRouter.generate({
+            requiredCapabilities: ["chat"],
+            preferredProviderIds: ["openrouter"],
+            excludedProviderIds: modelRouter.select({ requiredCapabilities: ["chat"], maxCostTier: "free" }).providerId === "openrouter"
+              ? []
+              : [selected.providerId],
+            maxCostTier: "free"
+          }, body);
+          send(response, 200, {
+            providerId: result.providerId,
+            modelId: result.modelId,
+            text: result.text,
+            finishReason: result.finishReason,
+            ...(result.usage ? { usage: result.usage } : {})
+          });
+        } catch {
+          send(response, 502, { error: "model_provider_request_failed" });
+        }
+        return;
+      }
+
       if (request.method === "POST" && url.pathname === "/v1/missions") {
         const body = await readJson(request, maxBodyBytes);
         const input = parseMissionBody(body, principal.userId);
