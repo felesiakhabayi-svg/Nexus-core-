@@ -24,8 +24,8 @@ describe("production runtime configuration", () => {
   it.each(["DATABASE_URL", "SUPABASE_URL", "SUPABASE_ANON_KEY"])(
     "rejects missing required setting %s",
     name => {
-      const environment = { ...valid };
-      delete environment[name as keyof typeof environment];
+      const environment: Record<string, string | undefined> = { ...valid };
+      delete environment[name];
       expect(() => loadRuntimeConfig(environment)).toThrow("is missing");
     }
   );
