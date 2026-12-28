@@ -143,6 +143,14 @@ The adapters are not yet wired to a deployed API service, and no provider creden
 
 ## OpenRouter adapter
 
-The intelligence package also includes an `OpenRouterProvider` adapter for OpenRouter's OpenAI-compatible `/chat/completions` endpoint. Configure the API key only in the server environment as `OPENROUTER_API_KEY`; never commit it, embed it in the Android app, or paste it into chat. The model ID is configured separately and must be copied from the OpenRouter model catalogue. To prefer no-cost models, register only verified free model IDs with `costTier: "free"` and use the router's free-cost constraint. The `openrouter/free` model alias may also be configured where supported by the account/API.
+The intelligence package includes an `OpenRouterProvider` adapter for OpenRouter's OpenAI-compatible `/chat/completions` endpoint. Configure the API key only in the server environment as `OPENROUTER_API_KEY`; never commit it, embed it in the Android app, or paste it into chat.
 
-The adapter forwards caller cancellation, uses HTTPS-only base URL validation, maps response text/usage/finish reason, and does not expose provider error bodies. Tests use mocked HTTP responses and do not contact OpenRouter or consume credits. No API key is configured and no live provider request has been made. OpenRouter free-model availability and rate limits are controlled by OpenRouter and can change; a local `free` label is configuration, not a guarantee that a provider will never bill a request.
+NEXUS now has a dedicated free-only registration path for the NVIDIA Nemotron endpoint selected from OpenRouter:
+
+- Provider: `openrouter`
+- Model ID: `nvidia/nemotron-3.5-lightning:free`
+- Descriptor cost tier: `free`
+- Free-only adapter mode rejects model IDs without the `:free` suffix before any network request.
+- Select it through `ModelRouter.select({ preferredProviderIds: ["openrouter"], maxCostTier: "free" })`.
+
+The `:free` suffix and OpenRouter's current catalogue price are necessary checks, but they are not a permanent billing guarantee: availability, provider routing, and limits can change. Verify the model's live input and output prices in OpenRouter before using it. The API key is not configured, and no live provider request is made by tests. Tests use mocked HTTP responses and do not consume OpenRouter credits. Keep all credentials in a server-side secret manager or environment; never place them in source files, mobile apps, logs, or Git commits.
