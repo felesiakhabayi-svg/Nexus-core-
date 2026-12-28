@@ -297,7 +297,7 @@ describe("NEXUS authenticated mission API", () => {
 
   it("routes an authenticated API chat request through the real OpenRouter adapter using mocked HTTP", async () => {
     const registry = new ModelRegistry();
-    const outbound: { url: string; init?: RequestInit }[] = [];
+    const outbound: { url: string; init: RequestInit | undefined }[] = [];
     registerOpenRouterFreeModel(registry, {
       options: {
         apiKey: "server-side-test-secret",
