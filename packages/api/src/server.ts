@@ -16,6 +16,8 @@ export interface NexusApiOptions {
   maxBodyBytes?: number;
   /** Optional injected router for tests or explicitly configured server runtimes. */
   modelRouter?: Pick<ModelRouter, "select" | "generate">;
+  /** Per-process chat quota. Use a shared limiter for multi-instance deployments. */
+  maxChatRequestsPerMinute?: number;
 }
 
 const DEFAULT_MAX_BODY_BYTES = 64 * 1024;
@@ -170,6 +172,11 @@ export function createNexusApiServer(options: NexusApiOptions): Server {
     throw new TypeError("maxBodyBytes must be an integer between 1024 and 1048576.");
   }
 
+  const maxChatRequestsPerMinute = options.maxChatRequestsPerMinute ?? 10;
+  if (!Number.isInteger(maxChatRequestsPerMinute) || maxChatRequestsPerMinute < 1 || maxChatRequestsPerMinute > 120) {
+    throw new TypeError("maxChatRequestsPerMinute must be an integer between 1 and 120.");
+  }
+  const chatWindows = new Map<string, { startedAt: number; count: number }>();
   const modelRouter = options.modelRouter ?? createEnvironmentModelRouter();
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://nexus.internal");
@@ -201,6 +208,22 @@ export function createNexusApiServer(options: NexusApiOptions): Server {
 
     try {
       if (request.method === "POST" && url.pathname === "/v1/chat/completions") {
+        const now = Date.now();
+        const previous = chatWindows.get(principal.userId);
+        if (!previous || now - previous.startedAt >= 60_000) {
+          chatWindows.set(principal.userId, { startedAt: now, count: 1 });
+        } else if (previous.count >= maxChatRequestsPerMinute) {
+          response.setHeader("retry-after", String(Math.max(1, Math.ceil((60_000 - (now - previous.startedAt)) / 1000))));
+          send(response, 429, { error: "chat_rate_limit_exceeded" });
+          return;
+        } else {
+          previous.count += 1;
+        }
+        if (chatWindows.size > 10_000) {
+          for (const [userId, window] of chatWindows) {
+            if (now - window.startedAt >= 60_000) chatWindows.delete(userId);
+          }
+        }
         const body = parseChatBody(await readJson(request, maxBodyBytes));
         if (!modelRouter) {
           send(response, 503, { error: "model_provider_not_configured" });
@@ -221,21 +244,35 @@ export function createNexusApiServer(options: NexusApiOptions): Server {
           send(response, 503, { error: "free_model_unavailable" });
           return;
         }
+        const generationController = new AbortController();
+        const abortGeneration = () => generationController.abort(new Error("Client disconnected."));
+        const onResponseClose = () => {
+          if (!response.writableEnded) abortGeneration();
+        };
+        request.once("aborted", abortGeneration);
+        response.once("close", onResponseClose);
         try {
           const result = await modelRouter.generate({
             requiredCapabilities: ["chat"],
             preferredProviderIds: ["openrouter"],
             maxCostTier: "free"
-          }, body);
-          send(response, 200, {
-            providerId: result.providerId,
-            modelId: result.modelId,
-            text: result.text,
-            finishReason: result.finishReason,
-            ...(result.usage ? { usage: result.usage } : {})
-          });
+          }, { ...body, signal: generationController.signal });
+          if (!response.destroyed && !response.writableEnded) {
+            send(response, 200, {
+              providerId: result.providerId,
+              modelId: result.modelId,
+              text: result.text,
+              finishReason: result.finishReason,
+              ...(result.usage ? { usage: result.usage } : {})
+            });
+          }
         } catch {
-          send(response, 502, { error: "model_provider_request_failed" });
+          if (!response.destroyed && !response.writableEnded) {
+            send(response, 502, { error: "model_provider_request_failed" });
+          }
+        } finally {
+          request.removeListener("aborted", abortGeneration);
+          response.removeListener("close", onResponseClose);
         }
         return;
       }
@@ -305,7 +342,7 @@ export function createNexusApiServer(options: NexusApiOptions): Server {
     }
   });
 
-  server.requestTimeout = 15_000;
+  server.requestTimeout = 45_000;
   server.headersTimeout = 10_000;
   server.keepAliveTimeout = 5_000;
   return server;
