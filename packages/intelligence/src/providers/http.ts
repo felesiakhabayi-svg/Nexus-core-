@@ -52,7 +52,14 @@ export async function providerFetch(
 
   try {
     const fetcher = options.fetch ?? fetch;
-    return await fetcher(url, { ...init, signal: controller.signal });
+    const response = await fetcher(url, { ...init, signal: controller.signal });
+    // Keep the timeout and caller-cancellation signal active until the response
+    // body has been fully received, not merely until the headers arrive.
+    const body = await response.arrayBuffer();
+    return new Response(
+      response.status === 204 || response.status === 205 || response.status === 304 ? null : body,
+      { status: response.status, statusText: response.statusText, headers: response.headers }
+    );
   } catch (error) {
     if (request.signal?.aborted) throw new Error("Model request was cancelled.");
     if (controller.signal.aborted) throw new Error(`${providerId} request timed out or was aborted.`);
