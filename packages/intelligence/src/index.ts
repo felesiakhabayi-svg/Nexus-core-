@@ -62,6 +62,8 @@ export interface ModelProvider {
 }
 
 export interface ModelSelection {
+  /** Select this exact registered model; never substitute another model. */
+  modelId?: string;
   requiredCapabilities?: readonly ModelCapability[];
   preferredProviderIds?: readonly string[];
   excludedProviderIds?: readonly string[];
@@ -126,6 +128,7 @@ export class ModelRouter {
 
     const candidates = this.registry.listModels().filter(model =>
       model.enabled &&
+      (selection.modelId === undefined || model.modelId === selection.modelId) &&
       !excluded.has(model.providerId.toLowerCase()) &&
       required.every(capability => model.capabilities.includes(capability)) &&
       (maxCost === undefined || (model.costTier !== "unknown" && COST_ORDER[model.costTier] <= maxCost))
