@@ -6,7 +6,9 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "build": "tsc --outDir dist --rootDir ."
+    "build": "tsc --outDir dist --rootDir .",
+    "dev:worker": "wrangler dev",
+    "deploy:worker": "wrangler deploy"
   },
   "dependencies": {
     "pg": "^8.13.1"
@@ -15,6 +17,7 @@
     "@types/node": "^22.0.0",
     "@types/pg": "^8.11.10",
     "typescript": "^5.7.0",
-    "vitest": "^4.1.12"
+    "vitest": "^4.1.12",
+    "wrangler": "^4.102.0"
   }
 }
