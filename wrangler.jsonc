@@ -1,0 +1,7 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "nexus-core-api",
+  "main": "apps/worker/src/index.ts",
+  "compatibility_date": "2026-12-30",
+  "workers_dev": true
+}
