@@ -33,7 +33,7 @@ describe("NEXUS Cloudflare model gateway", () => {
         return new Response(JSON.stringify({ id: "11111111-1111-4111-8111-111111111111" }), { status: 200 });
       }
       const body = typeof init?.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : undefined;
-      calls.push({ url, body });
+      calls.push({ url, ...(body ? { body } : {}) });
       return new Response(JSON.stringify({
         id: "test-response",
         choices: [{ message: { role: "assistant", content: "NEXUS model response" }, finish_reason: "stop" }],
